@@ -1,0 +1,66 @@
+# 大A攒股收息工作台 - V2 筛选、估值分位与排雷规则配置
+
+data_source:
+  preferred: auto                  # auto=有 HITHINK_FINANCE_API_KEY 时优先同花顺扶摇，否则自动回退 AkShare
+  auto_fetch_rf_bond_yield: true   # 联网跑数时自动更新最新 10Y 国债收益率（失败则沿用下方基准值）
+
+universe:
+  exclude_st: true                 # 剔除 ST / *ST / 退市警示股票
+  exclude_new_stock_years: 3       # 剔除上市不满3年的次新股（有上市日期数据时生效）
+  min_market_cap_billion: 100      # 最低总市值门槛（亿元）
+
+hard_filters:
+  min_dividend_yield_pct: 3.5      # 最低归属财年股息率(%)
+  min_consecutive_div_years: 5     # 最低连续现金分红年数
+  max_pe_ttm: 25.0                 # 市盈率上限
+  max_payout_ratio_pct: 95.0       # 常态分红率上限(%)
+  min_roe_avg_3y_pct: 8.0          # 近3年平均加权ROE下限(%)
+
+# 五维综合打分权重（总和 = 100）
+scoring_weights:
+  dividend_yield: 30               # 股息率相对 10Y 国债利差吸引力
+  dividend_stability: 25           # 连红年数(40%) + 近5年DPS增速(30%) + 近5年不降息比例(30%)
+  cashflow_coverage: 20            # 非金融: 近3年累计FCF/分红 + 现金垫；金融: 官方ROE + 派息余地 + 利润稳健度
+  valuation_safety: 15             # 优先近5年股息率分位(60%) + PE分位(40%)；缺历史分位回退静态PE
+  profitability_quality: 10        # 官方加权ROE水平（近3年均值优先）
+
+# 基准无风险利率（截至2026-12-25中债估值报1.5497%）
+benchmark:
+  cn_10y_bond_yield_pct: 1.5497
+  cn_10y_bond_yield_date: "2026-12-25"
+  target_spread_buy_pct: 2.5       # 未配置赛道利差时默认利差（相对10Y国债+250bp）
+
+# 赛道动态目标风险溢价（目标买点股息率 = 10Y国债收益率 + 赛道利差；可在 core_watchlist.csv 中手动覆盖）
+sector_target_spreads:
+  公用事业: 2.0                    # 类永续水电/水务（约 3.55%）
+  银行: 3.0                        # 净息差与信用周期补偿（约 4.55%）
+  保险: 3.2                        # 利率与权益投资波动补偿（约 4.75%）
+  电信运营商: 2.8                  # 稳健现金流央企（约 4.35%）
+  交通运输: 2.8                    # 高速/港口特许经营（约 4.35%）
+  商业物业: 2.6                    # 核心收租资产（约 4.15%）
+  医药消费: 2.5                    # 弱周期品牌现金牛（约 4.05%）
+  家电消费: 2.8                    # 白电/小家电现金流（约 4.35%）
+  食品饮料: 2.5                    # 乳业/白酒/肉制品品牌（约 4.05%）
+  汽车制造: 3.0                    # 客车/汽配周期与出口（约 4.55%）
+  出版传媒: 3.0                    # 教材教辅现金奶牛（约 4.55%）
+  煤炭能源: 3.8                    # 商品价格周期弹性补偿（约 5.35%）
+  石油能源: 3.6                    # 油价周期弹性补偿（约 5.15%）
+  传媒服务: 3.5                    # 广告预算周期补偿（约 5.05%）
+  纺织服装: 3.8                    # 消费与库存波动补偿（约 5.35%）
+  综合消费: 3.5                    # 综合投资波动补偿（约 5.05%）
+
+# 价值陷阱排雷红线（V2 平滑单年扩建期误杀）
+red_flags:
+  extreme_yield_warning_pct: 8.5   # 归属财年股息率 > 8.5%：警惕周期顶或一次性特别分红
+  payout_overstretch_pct: 100.0    # 归属财年派息率 > 100%：警惕透支分红
+  min_fcf_to_dividend: 0.8         # 单年 FCF / 分红阈值（若3年均值达标且现金垫>=2年则降级为提示）
+  fcf_3y_min_ratio: 1.0            # 近3年平均 FCF / 分红红线
+  cash_cushion_safe_years: 2.0     # 账面货币资金覆盖现金分红 >= 2年视为厚现金垫
+  profit_drop_yoy_pct: -20.0       # 最新报告期归母净利润同比跌幅超过20%
+  max_debt_ratio_non_fin_pct: 70.0 # 非金融企业资产负债率 > 70%
+
+# 组合集中度风控阈值
+portfolio_limits:
+  max_sector_weight_pct: 30.0
+  max_single_stock_weight_pct: 15.0
+  annual_dividend_goal_yuan: 50000
