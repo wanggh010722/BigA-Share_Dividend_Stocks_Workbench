@@ -149,5 +149,11 @@ def test_db_cache_backtest_metrics_and_simsun_excel(tmp_path: Path) -> None:
     scored = DividendScreener(load_screening_rules()).score_dataframe(wl.assign(dividend_yield_pct=4.5, consecutive_div_years=10))
     export_workbench_excel(scored, pd.DataFrame([{"赛道": "公用事业", "数": 3}]), output_path=out_xlsx, radar_df=scored.head(1))
     wb = openpyxl.load_workbook(out_xlsx)
-    assert wb["核心红利池V2看板"]["A1"].font.name == "SimSun"
+    assert wb["核心红利池看板"]["A1"].font.name == "SimSun"
     assert wb["双指数动态雷达池"]["A2"].font.name == "SimSun"
+    assert "个人攒股台账" not in wb.sheetnames and "历史回测对比" not in wb.sheetnames
+
+    vid = db.save_view("测试高息视图", '{"minDy": 5}')
+    assert len(db.read_saved_views()) == 1
+    db.delete_view(vid)
+    assert len(db.read_saved_views()) == 0

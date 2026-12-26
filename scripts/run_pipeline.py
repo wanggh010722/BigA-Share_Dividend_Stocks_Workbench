@@ -160,28 +160,14 @@ def run(mode: str = "watchlist", source: str = "auto", full_a_limit: int = 120) 
         .sort_values(by="平均五维分", ascending=False)
     )
 
-    holdings = db.read_portfolio()
-    portfolio_eval = evaluate_portfolio(holdings, scored_wl) if not holdings.empty else None
-    bt_sum_path = PROCESSED_DATA_DIR / "backtest_summary.csv"
-    bt_summary = pd.read_csv(bt_sum_path) if bt_sum_path.exists() else None
-
-    meta_notes = pd.DataFrame([
-        {"项目": "运行时间", "内容": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
-        {"项目": "最新行情日期", "内容": db.get_meta("last_trade_date", "-")},
-        {"项目": "数据源", "内容": ds_note},
-        {"项目": "10Y国债基准", "内容": f"{rules.get('benchmark', {}).get('cn_10y_bond_yield_pct')}%（{rules.get('benchmark', {}).get('cn_10y_bond_yield_date', '配置值')}）"},
-        {"项目": "分红双轨口径", "内容": "主口径取最近完整归属财年合并分红(防1.5年叠期)；近365天实际除权合计作对照"},
-        {"项目": "ROE口径", "内容": "扶摇官方加权ROE与扣非加权ROE(永久缓存已披露年报)"},
-        {"项目": "估值分位口径", "内容": "不复权近5年日K / t-1财年DPS与EPS，避免前复权低估早年股价虚高股息率"},
-        {"项目": "现金流排雷V2", "内容": "非金融按3年均FCF/分红(>=1.0x)与现金垫(>=2年)平滑单年CAPEX误杀；金融股不适用FCF红线"},
-        {"项目": "回测限制", "内容": "以当前60只名单回溯历史存在幸存者与前视偏差，仅作特征与相对对比"},
-    ])
-
+    warning_df = scored_wl[
+        (scored_wl["red_flag_count"] > 0)
+        | (~scored_wl.get("div_freq_shift", pd.Series("", index=scored_wl.index)).astype(str).str.contains("稳定"))
+    ].copy()
     out_path = export_workbench_excel(
-        scored_wl, sector_summary, portfolio_eval,
-        meta_notes=meta_notes, radar_df=scored_radar, backtest_summary=bt_summary,
+        scored_wl, sector_summary, radar_df=scored_radar, warning_df=warning_df,
     )
-    logger.info("V2 宋体 Excel 看板已生成: %s", out_path)
+    logger.info("红利研究院宋体 Excel 看板已生成: %s", out_path)
     return out_path
 
 

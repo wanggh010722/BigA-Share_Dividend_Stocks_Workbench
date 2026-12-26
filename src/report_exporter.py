@@ -1,4 +1,4 @@
-"""结构化 Excel 红利研究看板导出器（V2：统一宋体 SimSun + 中文列名 + 雷达与回测页）。"""
+"""红利研究院 - 结构化 Excel 研究看板导出器（统一宋体 SimSun + 4 张清爽业务表）。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -69,17 +69,8 @@ WATCHLIST_RENAME = {
     "key_risk_to_watch": "重点盯防风险",
 }
 
-PORTFOLIO_RENAME = {
-    "code": "股票代码", "name": "股票简称", "shares": "持股数量", "avg_cost": "持仓均价(元)",
-    "price": "最新价(元)", "cost_basis": "总成本(元)", "market_value": "当前市值(元)",
-    "pnl": "浮盈亏(元)", "pnl_pct": "收益率(%)", "dividend_yield_pct": "财年股息率(%)",
-    "est_annual_dividend": "预计年收息(元)", "yield_on_cost_pct": "成本股息率YoC(%)",
-    "sector": "一级赛道", "tier": "梯队分类", "action_signal": "操作信号",
-    "first_buy_date": "首买日期", "notes": "备注",
-}
 
-
-def _style_sheet(ws, header_fill_hex: str = "1F4E78") -> None:
+def _style_sheet(ws, header_fill_hex: str = "16325C") -> None:
     header_fill = PatternFill(start_color=header_fill_hex, end_color=header_fill_hex, fill_type="solid")
     header_font = Font(name=FONT_FAMILY, size=10, bold=True, color="FFFFFF")
     body_font = Font(name=FONT_FAMILY, size=10)
@@ -106,32 +97,35 @@ def _style_sheet(ws, header_fill_hex: str = "1F4E78") -> None:
 def export_workbench_excel(
     scored_watchlist: pd.DataFrame,
     sector_summary: pd.DataFrame,
-    portfolio_eval: Optional[pd.DataFrame] = None,
     output_path: Optional[Path] = None,
-    meta_notes: Optional[pd.DataFrame] = None,
     radar_df: Optional[pd.DataFrame] = None,
+    warning_df: Optional[pd.DataFrame] = None,
+    portfolio_eval: Optional[pd.DataFrame] = None,
+    meta_notes: Optional[pd.DataFrame] = None,
     backtest_summary: Optional[pd.DataFrame] = None,
 ) -> Path:
-    """导出统一宋体（SimSun）的 V2 红利研究看板。"""
+    """导出统一宋体（SimSun）的红利研究院 Excel 看板（仅保留核心业务页）。"""
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
     if output_path is None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M")
-        output_path = PROCESSED_DATA_DIR / f"大A红利股筛选看板_V2_{stamp}.xlsx"
+        output_path = PROCESSED_DATA_DIR / f"红利研究院筛选看板_{stamp}.xlsx"
 
     wl_cols = [c for c in WATCHLIST_RENAME if c in scored_watchlist.columns]
+    if warning_df is None and "red_flag_count" in scored_watchlist.columns:
+        warning_df = scored_watchlist[
+            (scored_watchlist["red_flag_count"] > 0)
+            | (~scored_watchlist.get("div_freq_shift", pd.Series("", index=scored_watchlist.index)).astype(str).str.contains("稳定"))
+        ].copy()
+
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
-        scored_watchlist[wl_cols].rename(columns=WATCHLIST_RENAME).to_excel(writer, sheet_name="核心红利池V2看板", index=False)
+        scored_watchlist[wl_cols].rename(columns=WATCHLIST_RENAME).to_excel(writer, sheet_name="核心红利池看板", index=False)
         sector_summary.to_excel(writer, sheet_name="赛道统计汇总", index=False)
         if radar_df is not None and not radar_df.empty:
             r_cols = [c for c in WATCHLIST_RENAME if c in radar_df.columns]
             radar_df[r_cols].rename(columns=WATCHLIST_RENAME).to_excel(writer, sheet_name="双指数动态雷达池", index=False)
-        if portfolio_eval is not None and not portfolio_eval.empty:
-            pf_cols = [c for c in PORTFOLIO_RENAME if c in portfolio_eval.columns]
-            portfolio_eval[pf_cols].rename(columns=PORTFOLIO_RENAME).to_excel(writer, sheet_name="个人攒股台账", index=False)
-        if backtest_summary is not None and not backtest_summary.empty:
-            backtest_summary.to_excel(writer, sheet_name="历史回测对比", index=False)
-        if meta_notes is not None and not meta_notes.empty:
-            meta_notes.to_excel(writer, sheet_name="数据口径与说明", index=False)
+        if warning_df is not None and not warning_df.empty:
+            w_cols = [c for c in WATCHLIST_RENAME if c in warning_df.columns]
+            warning_df[w_cols].rename(columns=WATCHLIST_RENAME).to_excel(writer, sheet_name="排雷预警清单", index=False)
         for sname in writer.sheets:
             _style_sheet(writer.sheets[sname])
     return output_path

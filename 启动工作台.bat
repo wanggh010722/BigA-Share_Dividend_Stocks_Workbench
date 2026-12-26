@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title 大A攒股收息工作台 - Web看板
+title 红利研究院 - A股红利投研平台
 
 set "PY_EXE=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY_EXE%" (
@@ -11,7 +11,7 @@ if not exist "%PY_EXE%" (
     set "PY_EXE=python"
 )
 
-echo 正在启动 大A攒股收息工作台 (Streamlit)...
-echo 如未自动打开浏览器，请访问 http://localhost:8501
-"%PY_EXE%" -m streamlit run app/dashboard.py --server.port 8501
+echo 正在启动 红利研究院 (http://127.0.0.1:8501) ...
+start "" "http://127.0.0.1:8501"
+"%PY_EXE%" server/app.py
 pause

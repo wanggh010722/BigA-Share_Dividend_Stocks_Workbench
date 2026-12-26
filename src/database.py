@@ -156,6 +156,13 @@ CREATE TABLE IF NOT EXISTS app_meta (
     value TEXT,
     updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS saved_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    config_json TEXT NOT NULL,
+    created_at TEXT
+);
 """
 
 BASE_SNAPSHOT_COLS = [
@@ -376,3 +383,22 @@ class DividendDB:
     def delete_dividend_cashflow(self, record_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM dividend_cashflows WHERE id = ?", (int(record_id),))
+
+    def save_view(self, name: str, config_json: str) -> int:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sql = (
+            "INSERT INTO saved_views (name, config_json, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET config_json=excluded.config_json, created_at=excluded.created_at"
+        )
+        with self._connect() as conn:
+            cur = conn.execute(sql, (name.strip(), config_json, now))
+            return int(cur.lastrowid)
+
+    def read_saved_views(self) -> List[Dict]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id, name, config_json, created_at FROM saved_views ORDER BY id DESC").fetchall()
+            return [{"id": r[0], "name": r[1], "config_json": r[2], "created_at": r[3]} for r in rows]
+
+    def delete_view(self, view_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM saved_views WHERE id = ?", (int(view_id),))

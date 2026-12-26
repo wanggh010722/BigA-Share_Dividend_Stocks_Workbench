@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>红利研究院 - A股红利投研平台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧深海蓝纯导航栏（无筛选控件） -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path d="M4 17l5-5 4 4 7-8" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M15 8h5v5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">红利研究院</div>
+          <div class="brand-sub">A股红利投研平台</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="mainNav">
+        <button class="nav-item active" data-page="pool"><span class="nav-ico">◫</span>核心红利池</button>
+        <button class="nav-item" data-page="radar"><span class="nav-ico">◎</span>双指数雷达</button>
+        <button class="nav-item" data-page="detail"><span class="nav-ico">▤</span>个股深度透视</button>
+        <button class="nav-item" data-page="warnings"><span class="nav-ico">⚠</span>排雷预警中心<span class="nav-badge" id="navWarnBadge">0</span></button>
+        <div class="nav-sep"></div>
+        <button class="nav-item" data-page="data"><span class="nav-ico">⚙</span>数据维护</button>
+      </nav>
+
+      <div class="sidebar-footer" id="sidebarMeta">
+        <div>行情日期：-</div>
+        <div>10Y国债：-</div>
+        <div>数据源：-</div>
+      </div>
+    </aside>
+
+    <!-- 右侧工作区 -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="page-pill" id="pagePill">核心红利池</span>
+          <div class="global-search">
+            <input id="globalSearchInput" type="text" placeholder="输入股票代码、简称或赛道检索（如 600900 / 宇通 / 银行）" />
+            <button id="globalSearchBtn" class="btn btn-primary">搜索</button>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="top-meta" id="topMetaText">行情加载中…</span>
+          <button id="topRefreshBtn" class="btn btn-default">更新数据</button>
+          <a href="/api/export-excel" class="btn btn-outline-blue">导出宋体Excel</a>
+        </div>
+      </header>
+
+      <div id="refreshBanner" class="refresh-banner hidden"></div>
+
+      <main class="workspace" id="workspace">
+        <div class="loading-box">正在加载红利研究院数仓数据…</div>
+      </main>
+    </div>
+  </div>
+
+  <div id="chartTooltip" class="chart-tooltip hidden"></div>
+  <script src="/charts.js"></script>
+  <script src="/pages.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
