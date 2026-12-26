@@ -36,7 +36,7 @@
     selectedCode: "",
     detailCache: {},
     colMenuOpen: false,
-    visibleExtras: { dy_365d_pct: false, effective_target_yield_pct: true, fcf_3y_to_div_3y: true, dy_pct_rank_5y: true, pe_ttm: false, pb: false, consecutive_div_years: false },
+    visibleExtras: { dy_365d_pct: false, effective_target_yield_pct: false, fcf_3y_to_div_3y: false, dy_pct_rank_5y: true, pe_ttm: false, pb: false, consecutive_div_years: false },
     radarOnlyBoth: false,
     radarNoFlag: false,
     radarSortKey: "dy_fy_pct",
