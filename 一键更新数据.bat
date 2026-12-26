@@ -15,8 +15,8 @@ echo [1/2] 初始化/检查本地SQLite数仓...
 "%PY_EXE%" scripts/init_db.py
 if errorlevel 1 goto err
 
-echo [2/2] 拉取最新A股核心标的池行情、估值、分红与财务指标，并导出宋体Excel看板...
-"%PY_EXE%" scripts/run_pipeline.py --mode watchlist --source auto
+echo [2/2] 动态拉取核心池与双指数合并池行情、分红、官方ROE与1/3/5年分位，并导出宋体Excel看板...
+"%PY_EXE%" scripts/run_pipeline.py --mode index --source auto
 if errorlevel 1 goto err
 
 echo.

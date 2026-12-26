@@ -57,8 +57,8 @@
       const pv = (pMax - (pMax - pMin) * t).toFixed(1);
       const dv = (dMax - (dMax - dMin) * t).toFixed(1) + "%";
       return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#f1f5f9" stroke-width="1"/>
-        <text x="${padL - 4}" y="${Number(y) + 3}" text-anchor="end" font-size="10" fill="#64748b">${pv}</text>
-        <text x="${W - padR + 4}" y="${Number(y) + 3}" text-anchor="start" font-size="10" fill="#d97706">${dv}</text>`;
+        <text x="${padL - 4}" y="${Number(y) + 3}" text-anchor="end" font-size="10" fill="#6b5e5d">${pv}</text>
+        <text x="${W - padR + 4}" y="${Number(y) + 3}" text-anchor="start" font-size="10" fill="#b8860b">${dv}</text>`;
     }).join("");
 
     const xTicks = [0, Math.floor(data.length / 2), data.length - 1].map((idx) => {
@@ -68,8 +68,8 @@
 
     container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" class="dual-svg">
       ${grids}${xTicks}
-      <path d="${pPath}" fill="none" stroke="#1677ff" stroke-width="1.8"/>
-      ${dPath ? `<path d="${dPath}" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4 3"/>` : ""}
+      <path d="${pPath}" fill="none" stroke="#8f2633" stroke-width="1.8"/>
+      ${dPath ? `<path d="${dPath}" fill="none" stroke="#b8860b" stroke-width="1.5" stroke-dasharray="4 3"/>` : ""}
       <line class="hover-line" x1="0" y1="${padT}" x2="0" y2="${H - padB}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 2" visibility="hidden"/>
       <rect x="${padL}" y="${padT}" width="${pw}" height="${ph}" fill="transparent" class="hit-area"/>
     </svg>`;
@@ -133,8 +133,8 @@
       const cx = padL + slot * (i + 0.5);
       const a = r[k1] != null ? Number(r[k1]) / 1e8 : null;
       const b = r[k2] != null ? Number(r[k2]) / 1e8 : null;
-      const rect1 = a != null ? `<rect class="bar-hit" data-lbl="${r.fiscal_year} ${l1}: ${a.toFixed(2)}亿" x="${(cx - bw - 2).toFixed(1)}" y="${Math.min(y0, yOf(a)).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, Math.abs(y0 - yOf(a))).toFixed(1)}" rx="2" fill="#1677ff"/>` : "";
-      const rect2 = b != null ? `<rect class="bar-hit" data-lbl="${r.fiscal_year} ${l2}: ${b.toFixed(2)}亿" x="${(cx + 2).toFixed(1)}" y="${Math.min(y0, yOf(b)).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, Math.abs(y0 - yOf(b))).toFixed(1)}" rx="2" fill="${b < 0 ? "#ef4444" : "#36cfc9"}"/>` : "";
+      const rect1 = a != null ? `<rect class="bar-hit" data-lbl="${r.fiscal_year} ${l1}: ${a.toFixed(2)}亿" x="${(cx - bw - 2).toFixed(1)}" y="${Math.min(y0, yOf(a)).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, Math.abs(y0 - yOf(a))).toFixed(1)}" rx="2" fill="#8f2633"/>` : "";
+      const rect2 = b != null ? `<rect class="bar-hit" data-lbl="${r.fiscal_year} ${l2}: ${b.toFixed(2)}亿" x="${(cx + 2).toFixed(1)}" y="${Math.min(y0, yOf(b)).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, Math.abs(y0 - yOf(b))).toFixed(1)}" rx="2" fill="${b < 0 ? "#6b7280" : "#c59b52"}"/>` : "";
       return `${rect1}${rect2}<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="10" fill="#64748b">${r.fiscal_year}</text>`;
     }).join("");
 

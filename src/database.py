@@ -42,6 +42,21 @@ SNAPSHOT_EXTRA_COLS: Dict[str, str] = {
     "in_low_vol": "INTEGER",
     "ps_ttm": "REAL",
     "pcf_ttm": "REAL",
+    # V3 合并池与 1/3/5 年双分位及拓展指标
+    "in_core_pool": "INTEGER",
+    "px_pct_rank_1y": "REAL",
+    "px_pct_rank_3y": "REAL",
+    "px_pct_rank_5y": "REAL",
+    "dy_pct_rank_1y": "REAL",
+    "dy_pct_rank_3y": "REAL",
+    "pe_pct_rank_3y": "REAL",
+    "dy_3y_avg_pct": "REAL",
+    "dy_spread_pct": "REAL",
+    "earnings_yield_spread_pct": "REAL",
+    "max_dd_1y_pct": "REAL",
+    "vol_1y_pct": "REAL",
+    "drawdown_52w_high_pct": "REAL",
+    "rebound_52w_low_pct": "REAL",
 }
 
 SCHEMA_SQL = """
@@ -162,6 +177,13 @@ CREATE TABLE IF NOT EXISTS saved_views (
     name TEXT NOT NULL UNIQUE,
     config_json TEXT NOT NULL,
     created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS stock_industry_map (
+    code TEXT PRIMARY KEY,
+    industry_name TEXT NOT NULL,
+    index_thscode TEXT,
+    updated_at TEXT
 );
 """
 

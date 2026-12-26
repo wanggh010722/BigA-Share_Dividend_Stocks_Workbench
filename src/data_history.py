@@ -150,8 +150,12 @@ def sync_price_history_batch(
             need_full.append(code)
             continue
         try:
+            min_dt = datetime.strptime(str(cached["trade_date"].min())[:10], "%Y-%m-%d").date()
             max_dt = datetime.strptime(str(cached["trade_date"].max())[:10], "%Y-%m-%d").date()
-            if (today - max_dt).days > 3:
+            # 若缓存起点明显晚于目标起点（如从4年升级到5年），且非近几年次新股，则补拉全区间
+            if min_dt > target_start + timedelta(days=30) and len(cached) < int(years * 220):
+                need_full.append(code)
+            elif (today - max_dt).days > 3:
                 need_inc.append((code, max_dt - timedelta(days=5)))
         except ValueError:
             need_full.append(code)
@@ -254,3 +258,77 @@ def compute_5y_valuation_percentiles(
         pe_rank = round(float((pe_series <= float(current_pe)).mean() * 100.0), 1)
 
     return dy_rank, pe_rank, df[["trade_date", "close_price", "hist_dy", "hist_pe"]]
+
+
+def compute_multi_window_metrics(
+    px_none_df: pd.DataFrame,
+    px_fwd_df: pd.DataFrame,
+    annual_dps_map: Dict[int, float],
+    annual_eps_map: Dict[int, float],
+    current_dy: Optional[float],
+    current_pe: Optional[float],
+    rf_yield_pct: float = 1.5497,
+) -> Dict[str, Optional[float]]:
+    """计算近 1/3/5 年股价分位（前复权含息）、股息率分位（不复权）、PE 分位及 1 年波动率/回撤/52周位置。"""
+    out: Dict[str, Optional[float]] = {
+        "px_pct_rank_1y": None, "px_pct_rank_3y": None, "px_pct_rank_5y": None,
+        "dy_pct_rank_1y": None, "dy_pct_rank_3y": None, "dy_pct_rank_5y": None,
+        "pe_pct_rank_3y": None, "pe_pct_rank_5y": None,
+        "dy_3y_avg_pct": None, "dy_spread_pct": None, "earnings_yield_spread_pct": None,
+        "max_dd_1y_pct": None, "vol_1y_pct": None,
+        "drawdown_52w_high_pct": None, "rebound_52w_low_pct": None,
+    }
+    if current_dy is not None and pd.notna(current_dy):
+        out["dy_spread_pct"] = round(float(current_dy) - float(rf_yield_pct), 2)
+    if current_pe is not None and pd.notna(current_pe) and float(current_pe) > 0:
+        out["earnings_yield_spread_pct"] = round((100.0 / float(current_pe)) - float(rf_yield_pct), 2)
+
+    # 股价近 1/3/5 年分位与波动回撤（前复权含息口径）
+    if px_fwd_df is not None and not px_fwd_df.empty:
+        pf = px_fwd_df.dropna(subset=["close_price"]).sort_values("trade_date").copy()
+        pf["close_price"] = pd.to_numeric(pf["close_price"], errors="coerce")
+        pf = pf.dropna(subset=["close_price"])
+        if len(pf) >= 20:
+            cur_p = float(pf["close_price"].iloc[-1])
+            for lbl, n, min_n in (("1y", 252, 20), ("3y", 756, 60), ("5y", 1260, 120)):
+                win = pf["close_price"].tail(n)
+                if len(win) >= min_n:
+                    out[f"px_pct_rank_{lbl}"] = round(float((win <= cur_p).mean() * 100.0), 1)
+            win_1y = pf["close_price"].tail(252)
+            hi, lo = float(win_1y.max()), float(win_1y.min())
+            if hi > 0:
+                out["drawdown_52w_high_pct"] = round((cur_p / hi - 1.0) * 100.0, 2)
+            if lo > 0:
+                out["rebound_52w_low_pct"] = round((cur_p / lo - 1.0) * 100.0, 2)
+            if len(win_1y) >= 30:
+                roll_max = win_1y.cummax()
+                out["max_dd_1y_pct"] = round(float((win_1y / roll_max - 1.0).min() * 100.0), 2)
+                rets = win_1y.pct_change().dropna()
+                if len(rets) >= 20:
+                    out["vol_1y_pct"] = round(float(rets.std() * np.sqrt(252.0) * 100.0), 2)
+
+    # 股息率近 1/3/5 年分位 & PE 近 3/5 年分位（不复权配 t-1 财年 DPS/EPS，无前瞻偏差）
+    if px_none_df is not None and not px_none_df.empty:
+        _, _, ser = compute_5y_valuation_percentiles(px_none_df, annual_dps_map, annual_eps_map, current_dy, current_pe)
+        if not ser.empty:
+            for lbl, n, min_n in (("1y", 252, 20), ("3y", 756, 60), ("5y", 1260, 120)):
+                dy_s = ser["hist_dy"].tail(n).dropna()
+                if len(dy_s) >= min_n and current_dy is not None and pd.notna(current_dy):
+                    out[f"dy_pct_rank_{lbl}"] = round(float((dy_s <= float(current_dy)).mean() * 100.0), 1)
+                if lbl in ("3y", "5y"):
+                    pe_s = ser["hist_pe"].tail(n).dropna()
+                    pe_s = pe_s[(pe_s > 0) & (pe_s < 120)]
+                    if len(pe_s) >= min_n and current_pe is not None and pd.notna(current_pe) and float(current_pe) > 0:
+                        out[f"pe_pct_rank_{lbl}"] = round(float((pe_s <= float(current_pe)).mean() * 100.0), 1)
+
+        # 近 3 个完整归属财年平均 DPS / 最新不复权股价（平滑股息率）
+        last_close = pd.to_numeric(px_none_df.sort_values("trade_date")["close_price"], errors="coerce").dropna()
+        if not last_close.empty and annual_dps_map:
+            cur_none = float(last_close.iloc[-1])
+            ref_yr = date.today().year - 1
+            cand_yrs = sorted([y for y in annual_dps_map if y <= ref_yr], reverse=True)[:3]
+            if cand_yrs and cur_none > 0:
+                avg_dps = float(np.mean([annual_dps_map[y] for y in cand_yrs]))
+                out["dy_3y_avg_pct"] = round(avg_dps / cur_none * 100.0, 2)
+
+    return out

@@ -38,7 +38,10 @@ def parse_cash_div_per_share(plan_text: str) -> Optional[float]:
     text = plan_text.strip()
     if not text or any(k in text for k in ("不分配", "不派")):
         return None
-    m10 = re.search(r"10\s*股?\s*派(?:发现金(?:红利)?)?\s*([0-9]+(?:\.[0-9]+)?)", text)
+    m10 = re.search(
+        r"10\s*股?\s*(?:(?:送|转(?:增)?)\s*[0-9]+(?:\.[0-9]+)?\s*股?\s*)*派(?:发现金(?:红利)?)?\s*([0-9]+(?:\.[0-9]+)?)",
+        text,
+    )
     if m10:
         return round(float(m10.group(1)) / 10.0, 4)
     m1 = re.search(r"每\s*股\s*派(?:发现金(?:红利)?)?\s*([0-9]+(?:\.[0-9]+)?)", text)

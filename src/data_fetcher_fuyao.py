@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from src.data_history import (
-    compute_5y_valuation_percentiles,
+    compute_multi_window_metrics,
     fetch_ths_dividend_records,
     sync_official_indicators,
     sync_price_history_batch,
@@ -154,15 +154,16 @@ class FuyaoDividendFetcher:
             except FuyaoDailyLimitError as exc:
                 logger.warning("官方指标补齐时触及日限额，保留已缓存部分: %s", exc)
 
-        # 批量增量同步近 5 年不复权日 K（仅对核心池，每次 10 只）
-        px_hist_map: Dict[str, pd.DataFrame] = {}
+        # 批量增量同步近 5 年不复权日 K 与前复权含息日 K（每次 10 只）
+        px_none_map: Dict[str, pd.DataFrame] = {}
+        px_fwd_map: Dict[str, pd.DataFrame] = {}
         if self.db and hist_set:
+            h_codes = [c for c in codes if c in hist_set]
             try:
-                px_hist_map = sync_price_history_batch(
-                    self.client, self.db, [c for c in codes if c in hist_set], years=5, adjust="none", as_of=trade_dt
-                )
+                px_none_map = sync_price_history_batch(self.client, self.db, h_codes, years=5, adjust="none", as_of=trade_dt)
+                px_fwd_map = sync_price_history_batch(self.client, self.db, h_codes, years=5, adjust="forward", as_of=trade_dt)
             except Exception as exc:
-                logger.warning("批量同步不复权日 K 失败: %s", exc)
+                logger.warning("批量同步日 K 失败: %s", exc)
 
         all_divs: List[pd.DataFrame] = []
         annual_cache_rows: List[Dict[str, Any]] = []
@@ -297,17 +298,14 @@ class FuyaoDividendFetcher:
                     if ann_div_ref and ann_div_ref > 0:
                         fcf_3y_cov = round(avg_fcf / ann_div_ref, 2)
 
-            # 近 5 年不复权日 K 与历史股息率/PE 分位（直接读取批量缓存）
-            dy_rank, pe_rank = np.nan, np.nan
+            # 近 1/3/5 年双分位及波动率、回撤、股债利差拓展指标
             row_trade_date = trade_date_str
-            px_hist = px_hist_map.get(code, pd.DataFrame())
-            if not px_hist.empty:
-                row_trade_date = str(px_hist["trade_date"].max())[:10]
-                r_dy, r_pe, _ = compute_5y_valuation_percentiles(
-                    px_hist, dm["annual_dps_map"], annual_eps_map, dm["dy_fy_pct"], pe_ttm
-                )
-                dy_rank = r_dy if r_dy is not None else np.nan
-                pe_rank = r_pe if r_pe is not None else np.nan
+            px_n = px_none_map.get(code, pd.DataFrame())
+            px_f = px_fwd_map.get(code, pd.DataFrame())
+            if not px_n.empty:
+                row_trade_date = str(px_n["trade_date"].max())[:10]
+            rf_now = float(self.db.get_meta("cn_10y_bond_yield_pct", "1.5497")) if self.db else 1.5497
+            mw = compute_multi_window_metrics(px_n, px_f, dm["annual_dps_map"], annual_eps_map, dm["dy_fy_pct"], pe_ttm, rf_yield_pct=rf_now)
 
             rows.append({
                 "code": code, "name": name, "trade_date": row_trade_date, "price": price,
@@ -332,7 +330,8 @@ class FuyaoDividendFetcher:
                 "revenue_yoy_pct": rev_yoy if rev_yoy is not None else np.nan,
                 "debt_ratio_pct": debt_ratio, "payout_ratio_pct": round(payout_fy, 2) if pd.notna(payout_fy) else np.nan,
                 "fcf_to_dividend": fcf_cov, "fcf_3y_to_div_3y": fcf_3y_cov, "cash_to_div_years": cash_yrs,
-                "dy_pct_rank_5y": dy_rank, "pe_pct_rank_5y": pe_rank, "pb_pct_rank_5y": np.nan,
+                "pb_pct_rank_5y": np.nan,
+                **{k: (v if v is not None else np.nan) for k, v in mw.items()},
                 "list_date": meta.get("list_date") or "", "data_source": "fuyao+ths" if has_true_yr else "fuyao",
             })
 

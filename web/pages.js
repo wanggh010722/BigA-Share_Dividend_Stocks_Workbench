@@ -1,4 +1,4 @@
-/* 红利研究院 - 次级页面渲染模块（双指数雷达 / 深度透视 / 排雷预警中心 / 数据维护） */
+/* 红利研究院 - 次级页面与共享徽章/分位矩阵组件 */
 (function () {
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -20,89 +20,34 @@
   }
   function badges(r) {
     const t = String(r.tier || "").split("-")[0];
-    let h = t && t !== "双指数雷达" ? `<span class="tag-mini t-tier">${esc(t)}</span>` : "";
+    let h = r.in_core_pool === 0
+      ? '<span class="tag-mini t-ext" title="双指数动态纳入">扩</span>'
+      : (t ? `<span class="tag-mini t-tier">${esc(t)}</span>` : "");
     if (r.in_csi_div) h += '<span class="tag-mini t-csi" title="中证红利000922">红</span>';
     if (r.in_low_vol) h += '<span class="tag-mini t-lv" title="红利低波H30269">波</span>';
     if (String(r.div_freq_shift || "").includes("新增中期")) h += '<span class="tag-mini t-mid" title="当年新增中期分红">中</span>';
     return h;
   }
 
-  function renderRadar(root, state, helpers) {
-    const q = (state.search || "").trim().toLowerCase();
-    let rows = (state.radar || []).filter((r) => {
-      if (q && !`${r.code} ${r.name} ${r.sector}`.toLowerCase().includes(q)) return false;
-      if (state.radarOnlyBoth && !(r.in_csi_div && r.in_low_vol)) return false;
-      if (state.radarNoFlag && (r.red_flag_count || 0) > 0) return false;
-      return true;
-    });
-    rows = helpers.sortRows(rows, state.radarSortKey, state.radarSortDir);
-    const bothCnt = (state.radar || []).filter((r) => r.in_csi_div && r.in_low_vol).length;
+  function pctBadge(val, isDividend) {
+    if (val == null || Number.isNaN(Number(val))) return '<span style="color:#94a3b8">-</span>';
+    const n = Number(val);
+    // 股息率分位越高越便宜；股价分位越低越便宜
+    const cheap = isDividend ? n >= 65 : n <= 35;
+    const high = isDividend ? n <= 30 : n >= 70;
+    const cls = cheap ? "pm-cheap" : high ? "pm-high" : "pm-mid";
+    return `<span class="${cls} num">${n.toFixed(1)}%</span>`;
+  }
 
-    root.innerHTML = `
-      <div class="card filter-card">
-        <div class="filter-row" style="justify-content:space-between;">
-          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
-            <span style="font-weight:600;">双指数动态雷达池（未入核心池成分股）</span>
-            <label class="chk-label"><input type="checkbox" id="rBothChk" ${state.radarOnlyBoth ? "checked" : ""}/>仅看双指数重合（${bothCnt}只）</label>
-            <label class="chk-label"><input type="checkbox" id="rCleanChk" ${state.radarNoFlag ? "checked" : ""}/>仅看无硬红旗</label>
-          </div>
-          <button class="btn btn-sm btn-default" id="rRefreshBtn">刷新双指数雷达</button>
-        </div>
-      </div>
-      <div class="summary-bar num">
-        <span>中证红利(000922)：<strong>${state.meta.csi_div_count}</strong> 只</span>
-        <span>红利低波(H30269)：<strong>${state.meta.low_vol_count}</strong> 只</span>
-        <span>当前筛选未入池候选：<strong>${rows.length}</strong> 只</span>
-      </div>
-      <div class="card table-card">
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr>
-              <th>序号</th><th>股票简称 / 标签</th><th>识别行业</th>
-              <th class="ta-r sortable" data-rs="price">最新价</th>
-              <th class="ta-r sortable" data-rs="dy_fy_pct">财年股息率</th>
-              <th class="ta-r sortable" data-rs="dy_365d_pct">365天对照</th>
-              <th class="ta-r sortable" data-rs="roe_pct">ROE</th>
-              <th class="ta-r sortable" data-rs="profit_yoy_pct">利润同比</th>
-              <th class="ta-r sortable" data-rs="pe_ttm">PE</th>
-              <th class="ta-r sortable" data-rs="pb">PB</th>
-              <th class="ta-c sortable" data-rs="score">五维分</th>
-              <th>派息节奏 / 排雷诊断</th>
-            </tr></thead>
-            <tbody>
-              ${rows.map((r, i) => `<tr data-code="${esc(r.code)}">
-                <td class="num" style="color:#94a3b8">${i + 1}</td>
-                <td><span class="stock-link" data-open="${esc(r.code)}">${esc(r.name)}</span><span class="code-sub num">${esc(r.code)}</span>${badges(r)}</td>
-                <td>${esc(r.sector || "-")}</td>
-                <td class="ta-r num">${fmt(r.price)}</td>
-                <td class="ta-r num" style="font-weight:600">${fmt(r.dy_fy_pct, "%")}</td>
-                <td class="ta-r num" style="color:#64748b">${fmt(r.dy_365d_pct, "%")}</td>
-                <td class="ta-r num">${fmt(r.roe_pct, "%")}</td>
-                <td class="ta-r num" style="${(r.profit_yoy_pct || 0) < -20 ? "color:#c2410c;font-weight:600" : ""}">${fmt(r.profit_yoy_pct, "%")}</td>
-                <td class="ta-r num">${fmt(r.pe_ttm)}</td>
-                <td class="ta-r num">${fmt(r.pb)}</td>
-                <td class="ta-c">${scorePill(r.score)}</td>
-                <td style="${(r.red_flag_count || 0) > 0 ? "color:#c2410c" : "color:#64748b"}">${esc(r.red_flag_count > 0 ? r.red_flags : r.div_freq_shift || "-")}</td>
-              </tr>`).join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>`;
-
-    root.querySelector("#rBothChk").onchange = (e) => { state.radarOnlyBoth = e.target.checked; helpers.rerender(); };
-    root.querySelector("#rCleanChk").onchange = (e) => { state.radarNoFlag = e.target.checked; helpers.rerender(); };
-    root.querySelector("#rRefreshBtn").onclick = () => helpers.triggerRefresh("index");
-    root.querySelectorAll("[data-rs]").forEach((th) => {
-      th.onclick = () => {
-        const k = th.dataset.rs;
-        state.radarSortDir = state.radarSortKey === k && state.radarSortDir === "desc" ? "asc" : "desc";
-        state.radarSortKey = k;
-        helpers.rerender();
-      };
-    });
-    root.querySelectorAll("[data-open]").forEach((el) => {
-      el.onclick = (e) => { e.stopPropagation(); helpers.openDetail(el.dataset.open); };
-    });
+  function renderPctMatrix(s) {
+    return `<table class="pct-matrix">
+      <thead><tr><th>历史分位</th><th>近1年</th><th>近3年</th><th>近5年</th></tr></thead>
+      <tbody>
+        <tr><td>股价分位 <span style="color:#94a3b8;font-weight:400">(前复权)</span></td><td>${pctBadge(s.px_pct_rank_1y, false)}</td><td>${pctBadge(s.px_pct_rank_3y, false)}</td><td>${pctBadge(s.px_pct_rank_5y, false)}</td></tr>
+        <tr><td>股息率分位 <span style="color:#94a3b8;font-weight:400">(不复权)</span></td><td>${pctBadge(s.dy_pct_rank_1y, true)}</td><td>${pctBadge(s.dy_pct_rank_3y, true)}</td><td>${pctBadge(s.dy_pct_rank_5y, true)}</td></tr>
+        <tr><td>PE分位 <span style="color:#94a3b8;font-weight:400">(参考)</span></td><td><span style="color:#94a3b8">-</span></td><td>${pctBadge(s.pe_pct_rank_3y, false)}</td><td>${pctBadge(s.pe_pct_rank_5y, false)}</td></tr>
+      </tbody>
+    </table>`;
   }
 
   function renderWarnings(root, state, helpers) {
@@ -126,7 +71,7 @@
               <th>股票简称 / 标签</th><th>赛道</th>
               <th class="ta-r">财年股息率</th><th class="ta-r">365天对照</th>
               <th class="ta-r">官方ROE</th><th class="ta-r">利润同比</th>
-              <th class="ta-r">3年FCF/分红</th><th class="ta-r">现金垫(年)</th>
+              <th class="ta-r">3年FCF/分红</th><th class="ta-r">1年最大回撤</th>
               <th class="ta-c">五维分</th><th>预警详情 / 观察提示</th>
             </tr></thead>
             <tbody>
@@ -135,10 +80,10 @@
                 <td>${esc(r.sector)}</td>
                 <td class="ta-r num" style="font-weight:600">${fmt(r.dy_fy_pct, "%")}</td>
                 <td class="ta-r num" style="color:#64748b">${fmt(r.dy_365d_pct, "%")}</td>
-                <td class="ta-r num">${fmt(r.official_roe_pct, "%")}</td>
+                <td class="ta-r num">${fmt(r.official_roe_pct ?? r.roe_pct, "%")}</td>
                 <td class="ta-r num" style="${(r.profit_yoy_pct || 0) < -15 ? "color:#c2410c;font-weight:600" : ""}">${fmt(r.profit_yoy_pct, "%")}</td>
                 <td class="ta-r num">${fmt(r.fcf_3y_to_div_3y, "x")}</td>
-                <td class="ta-r num">${fmt(r.cash_to_div_years, "")}</td>
+                <td class="ta-r num" style="color:#64748b">${fmt(r.max_dd_1y_pct, "%")}</td>
                 <td class="ta-c">${scorePill(r.score)}</td>
                 <td style="color:${tab === "hard" ? "#c2410c" : "#334155"}">${esc(tab === "hard" ? r.red_flags : tab === "freq" ? r.div_freq_shift : `${r.watch_notes !== "-" ? r.watch_notes : ""} ${r.profit_yoy_pct != null && r.profit_yoy_pct < -10 ? `(${r.latest_report_period || ""}利润${fmt(r.profit_yoy_pct, "%")})` : ""}`)}</td>
               </tr>`).join("")}
@@ -151,44 +96,58 @@
   }
 
   function renderDetail(root, state, detail, helpers) {
-    const allOpts = [...(state.watchlist || []), ...(state.radar || [])];
+    const allOpts = state.watchlist || [];
     const s = detail && detail.stock;
     const isFin = s && /银行|保险|金融|农商|城商|证券|信托/.test(`${s.sector} ${s.name}`);
 
     root.innerHTML = `
       <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <button class="btn btn-sm btn-default" id="dtBackBtn">← 返回列表</button>
-          <select id="dtSelect" class="ctrl-select" style="height:30px;min-width:210px;">
+          <button class="btn btn-sm btn-default" id="dtBackBtn">← 返回核心红利池</button>
+          <select id="dtSelect" class="ctrl-select" style="height:30px;min-width:220px;">
             ${allOpts.map((r) => `<option value="${esc(r.code)}" ${s && r.code === s.code ? "selected" : ""}>${esc(r.code)} ${esc(r.name)}（${esc(r.sector)}）</option>`).join("")}
           </select>
-          ${s ? `${sigHtml(s.action_signal)} ${scorePill(s.score)}` : ""}
+          ${s ? `${badges(s)} ${sigHtml(s.action_signal)} ${scorePill(s.score)}` : ""}
         </div>
         ${s ? `<span style="font-size:12px;color:#64748b">行情日期 ${esc(s.trade_date || "-")} · 报告期 ${esc(s.latest_report_period || "-")} · ${esc(s.dividend_basis || "-")}</span>` : ""}
       </div>
       ${!s ? '<div class="loading-box">正在加载个股深度数据…</div>' : `
-      <div class="card">
-        <div class="info-kv">
-          <div class="kv-box"><div class="k">归属财年股息率 / 365天对照</div><div class="v num">${fmt(s.dy_fy_pct, "%")} / ${fmt(s.dy_365d_pct, "%")}</div></div>
-          <div class="kv-box"><div class="k">动态目标买点（${esc(s.target_yield_source || "-")}）</div><div class="v num" style="color:#1677ff">${fmt(s.effective_target_yield_pct, "%")}</div></div>
-          <div class="kv-box"><div class="k">官方加权ROE / 扣非ROE</div><div class="v num">${fmt(s.official_roe_pct, "%")} / ${fmt(s.official_deduct_roe_pct, "%")}</div></div>
-          <div class="kv-box"><div class="k">3年均FCF/分红 / 现金垫</div><div class="v num">${isFin ? "金融股不适用" : `${fmt(s.fcf_3y_to_div_3y, "x")} / ${fmt(s.cash_to_div_years, "年")}`}</div></div>
-          <div class="kv-box"><div class="k">5年股息率分位 / PE分位</div><div class="v num">${fmt(s.dy_pct_rank_5y, "%", 1)} / ${fmt(s.pe_pct_rank_5y, "%", 1)}</div></div>
-          <div class="kv-box"><div class="k">连红年数 / 5年DPS增速 / 不降息比</div><div class="v num">${s.consecutive_div_years ?? "-"}年 / ${fmt(s.dps_cagr_5y_pct, "%")} / ${fmt(s.dps_no_cut_ratio_5y, "%", 1)}</div></div>
+      <div class="two-col">
+        <div class="card">
+          <div class="table-title" style="margin-bottom:8px;">历史分位矩阵（绿=相对便宜，橙=相对偏高）</div>
+          ${renderPctMatrix(s)}
+          <div class="mini-ext-grid" style="margin-top:8px;">
+            <div class="mini-ext"><div class="l">股债息差</div><div class="v num">${fmt(s.dy_spread_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">3年平滑股息</div><div class="v num">${fmt(s.dy_3y_avg_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">1年波动率</div><div class="v num">${fmt(s.vol_1y_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">1年最大回撤</div><div class="v num">${fmt(s.max_dd_1y_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">距52周高点</div><div class="v num">${fmt(s.drawdown_52w_high_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">较52周低点</div><div class="v num">${fmt(s.rebound_52w_low_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">盈利收益率利差</div><div class="v num">${fmt(s.earnings_yield_spread_pct, "%")}</div></div>
+            <div class="mini-ext"><div class="l">动态目标买点</div><div class="v num" style="color:#8f2633">${fmt(s.effective_target_yield_pct, "%")}</div></div>
+          </div>
         </div>
-        <div style="margin-top:10px;font-size:12px;line-height:1.65;color:#334155;">
-          <div><strong>核心收息逻辑：</strong>${esc(s.business_moat || "暂无记录")}</div>
-          <div><strong>重点盯防风险：</strong>${esc(s.key_risk_to_watch || "暂无记录")}</div>
-          <div><strong>排雷诊断：</strong><span style="color:${(s.red_flag_count || 0) > 0 ? "#c2410c;font-weight:600" : "#047857"}">${esc(s.red_flags || "无明显红旗")}</span>${s.watch_notes && s.watch_notes !== "-" ? ` ｜ 观察提示：${esc(s.watch_notes)}` : ""}</div>
+        <div class="card">
+          <div class="info-kv" style="grid-template-columns:repeat(2,1fr);">
+            <div class="kv-box"><div class="k">财年股息率 / 365天对照</div><div class="v num">${fmt(s.dy_fy_pct, "%")} / ${fmt(s.dy_365d_pct, "%")}</div></div>
+            <div class="kv-box"><div class="k">官方ROE / 扣非ROE</div><div class="v num">${fmt(s.official_roe_pct ?? s.roe_pct, "%")} / ${fmt(s.official_deduct_roe_pct, "%")}</div></div>
+            <div class="kv-box"><div class="k">3年均FCF/分红 / 现金垫</div><div class="v num">${isFin ? "金融股不适用" : `${fmt(s.fcf_3y_to_div_3y, "x")} / ${fmt(s.cash_to_div_years, "年")}`}</div></div>
+            <div class="kv-box"><div class="k">连红 / 5年DPS增速 / 不降息比</div><div class="v num">${s.consecutive_div_years ?? "-"}年 / ${fmt(s.dps_cagr_5y_pct, "%")} / ${fmt(s.dps_no_cut_ratio_5y, "%", 1)}</div></div>
+          </div>
+          <div style="margin-top:9px;font-size:12px;line-height:1.6;color:#334155;">
+            <div><strong>核心逻辑：</strong>${esc(s.business_moat || "暂无记录")}</div>
+            <div><strong>重点风险：</strong>${esc(s.key_risk_to_watch || "暂无记录")}</div>
+            <div><strong>排雷诊断：</strong><span style="color:${(s.red_flag_count || 0) > 0 ? "#c2410c;font-weight:600" : "#047857"}">${esc(s.red_flags || "无明显红旗")}</span>${s.watch_notes && s.watch_notes !== "-" ? ` ｜ ${esc(s.watch_notes)}` : ""}</div>
+          </div>
         </div>
       </div>
       <div class="two-col">
         <div class="card">
-          <div class="chart-title"><span>近5年不复权股价 vs 历史参考股息率</span><span class="chart-legend"><span style="color:#1677ff">— 股价</span><span style="color:#d97706">-- 股息率</span></span></div>
+          <div class="chart-title"><span>近5年不复权股价 vs 历史参考股息率</span><span class="chart-legend"><span style="color:#8f2633">— 股价</span><span style="color:#b8860b">-- 股息率</span></span></div>
           <div id="dtDualChart"></div>
         </div>
         <div class="card">
-          <div class="chart-title"><span>${isFin ? "近4年营业收入与归母净利（亿元）" : "近4年归母净利与自由现金流（亿元）"}</span><span class="chart-legend"><span style="color:#1677ff">■ ${isFin ? "营收" : "归母净利"}</span><span style="color:#0891b2">■ ${isFin ? "归母净利" : "FCF"}</span></span></div>
+          <div class="chart-title"><span>${isFin ? "近4年营业收入与归母净利（亿元）" : "近4年归母净利与自由现金流（亿元）"}</span><span class="chart-legend"><span style="color:#8f2633">■ ${isFin ? "营收" : "归母净利"}</span><span style="color:#c59b52">■ ${isFin ? "归母净利" : "FCF"}</span></span></div>
           <div id="dtBarChart"></div>
         </div>
       </div>
@@ -199,7 +158,7 @@
         </div>
         <div class="card table-card">
           <div class="table-head-bar"><span class="table-title">历史现金分红明细（共 ${(detail.dividends || []).length} 条）</span></div>
-          <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+          <div class="table-wrap" style="max-height:250px;overflow-y:auto;">
             <table class="data-table">
               <thead><tr><th>归属年</th><th>除权除息日</th><th class="ta-r">每股分红(元)</th><th class="ta-r">单期派息率</th><th>方案说明</th></tr></thead>
               <tbody>${(detail.dividends || []).map((d) => `<tr>
@@ -237,21 +196,20 @@
             <span id="fyTestMsg" style="font-size:12px;color:#64748b"></span>
           </div>
           <div class="form-row" style="margin-top:12px;">
-            <input type="password" id="fyKeyInput" class="text-input" placeholder="输入新的 HITHINK_FINANCE_API_KEY（仅写入本地 .env.local）" />
+            <input type="password" id="fyKeyInput" class="text-input" placeholder="输入新扶摇 API Key（仅存 .env.local）" />
             <button class="btn btn-primary" id="fySaveBtn">验证并保存</button>
           </div>
         </div>
         <div class="card">
-          <div class="table-title" style="margin-bottom:8px;">数据更新与宋体 Excel 导出</div>
+          <div class="table-title" style="margin-bottom:8px;">合并池数据更新与宋体 Excel 导出</div>
           <div style="font-size:12px;color:#475569;line-height:1.8;">
-            <div>最新行情日期：<strong>${esc(state.meta.last_trade_date)}</strong></div>
-            <div>最近更新时间：${esc(state.meta.last_run_at)}</div>
-            <div>当前数据源：${esc(state.meta.last_data_source)}</div>
-            <div>10Y 国债基准：${fmt(state.meta.rf_yield, "%", 4)}（${esc(state.meta.rf_date)}）</div>
+            <div>当前合并总池：<strong>${(state.watchlist || []).length}</strong> 只（原精选 ${state.meta.core_count || 0} 只 + 双指数纳入 ${state.meta.added_from_index || 0} 只）</div>
+            <div>最新行情日期：<strong>${esc(state.meta.last_trade_date)}</strong> ｜ 10Y 国债：${fmt(state.meta.rf_yield, "%", 4)}（${esc(state.meta.rf_date)}）</div>
+            <div>中证红利(000922)：${state.meta.csi_div_count || 0} 只 ｜ 红利低波(H30269)：${state.meta.low_vol_count || 0} 只</div>
+            <div>最近更新：${esc(state.meta.last_run_at)}</div>
           </div>
           <div class="form-row" style="margin-top:12px;">
-            <button class="btn btn-primary" id="dmWlBtn">更新核心池（60只）</button>
-            <button class="btn btn-default" id="dmIdxBtn">更新双指数雷达</button>
+            <button class="btn btn-primary" id="dmIdxBtn">动态更新全部个股（含双指数）</button>
             <button class="btn btn-default" id="dmOffBtn">仅重算并导出Excel</button>
             <a href="/api/export-excel" class="btn btn-outline-blue">下载最新宋体Excel</a>
           </div>
@@ -280,10 +238,9 @@
       if (j.ok) { state.fuyao = j.status; root.querySelector("#fyKeyInput").value = ""; msg.style.color = "#047857"; msg.textContent = "验证成功并已保存至 .env.local"; helpers.rerender(); }
       else { msg.style.color = "#c2410c"; msg.textContent = j.error; }
     };
-    root.querySelector("#dmWlBtn").onclick = () => helpers.triggerRefresh("watchlist");
     root.querySelector("#dmIdxBtn").onclick = () => helpers.triggerRefresh("index");
     root.querySelector("#dmOffBtn").onclick = () => helpers.triggerRefresh("offline");
   }
 
-  window.DividendPages = { renderRadar, renderWarnings, renderDetail, renderDataPage, sigHtml, scorePill, badges, fmt, esc };
+  window.DividendPages = { renderWarnings, renderDetail, renderDataPage, renderPctMatrix, sigHtml, scorePill, badges, fmt, esc };
 })();

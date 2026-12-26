@@ -23,10 +23,10 @@ import pandas as pd
 from src.config_loader import PROCESSED_DATA_DIR, load_core_watchlist, load_screening_rules
 from src.data_history import compute_5y_valuation_percentiles
 from src.database import DividendDB
-from src.db_cache import read_financial_annual, read_index_membership, read_price_history
+from src.db_cache import read_financial_annual, read_price_history
 from src.dividend_metrics import strip_code
 from src.fuyao_client import FuyaoClient, mask_key_status, save_local_api_key
-from src.screener import DividendScreener
+from src.pool_loader import load_unified_scored_pool
 
 WEB_DIR = PROJECT_ROOT / "web"
 _REFRESH_LOCK = threading.Lock()
@@ -62,35 +62,7 @@ def _load_all_data() -> Dict[str, Any]:
         rules.setdefault("benchmark", {})["cn_10y_bond_yield_pct"] = float(rf_saved)
         rules["benchmark"]["cn_10y_bond_yield_date"] = db.get_meta("cn_10y_bond_yield_date", "配置值")
 
-    wl = db.read_watchlist()
-    if wl.empty:
-        wl = load_core_watchlist()
-        db.upsert_watchlist(wl, replace_all=True)
-    wl_set = set(wl["code"].astype(str).str.zfill(6))
-
-    snaps = db.read_latest_snapshots()
-    m922 = set(read_index_membership(db, "000922")["code"].astype(str).str.zfill(6))
-    m269 = set(read_index_membership(db, "H30269")["code"].astype(str).str.zfill(6))
-    screener = DividendScreener(rules)
-
-    wl_m = wl.merge(snaps.drop(columns=["name"], errors="ignore"), on="code", how="left")
-    wl_m["in_csi_div"] = wl_m["code"].apply(lambda c: 1 if strip_code(c) in m922 else 0)
-    wl_m["in_low_vol"] = wl_m["code"].apply(lambda c: 1 if strip_code(c) in m269 else 0)
-    scored_wl = screener.score_dataframe(wl_m)
-
-    radar_rows: List[Dict[str, Any]] = []
-    if not snaps.empty:
-        snaps["in_csi_div"] = snaps["code"].apply(lambda c: 1 if strip_code(c) in m922 else 0)
-        snaps["in_low_vol"] = snaps["code"].apply(lambda c: 1 if strip_code(c) in m269 else 0)
-        r_sn = snaps[~snaps["code"].isin(wl_set) & ((snaps["in_csi_div"] == 1) | (snaps["in_low_vol"] == 1))].copy()
-        if not r_sn.empty:
-            r_sn["tier"] = "双指数雷达"
-            r_sn["sector"] = r_sn["name"].apply(
-                lambda n: "银行" if any(k in str(n) for k in ("银行", "农商", "城商")) else ("保险" if any(k in str(n) for k in ("保险", "人保", "平安", "太保", "人寿")) else "指数候选")
-            )
-            r_sn["sub_sector"] = "-"
-            r_sn["target_yield_buy_pct"] = None
-            radar_rows = _clean_obj(screener.score_dataframe(r_sn).to_dict(orient="records"))
+    scored_wl, pool_stats = load_unified_scored_pool(db, rules)
 
     meta = {
         "brand": "红利研究院",
@@ -100,13 +72,15 @@ def _load_all_data() -> Dict[str, Any]:
         "last_data_source": db.get_meta("last_data_source", "离线初始状态"),
         "rf_yield": round(float(rules.get("benchmark", {}).get("cn_10y_bond_yield_pct", 1.5497)), 4),
         "rf_date": rules.get("benchmark", {}).get("cn_10y_bond_yield_date", "配置值"),
-        "csi_div_count": len(m922),
-        "low_vol_count": len(m269),
+        "csi_div_count": pool_stats["csi_div"],
+        "low_vol_count": pool_stats["low_vol"],
+        "core_count": pool_stats["core"],
+        "added_from_index": pool_stats["added_from_index"],
+        "both_idx_count": pool_stats["both_idx"],
     }
     return {
         "meta": meta,
         "watchlist": _clean_obj(scored_wl.to_dict(orient="records")),
-        "radar": radar_rows,
         "saved_views": db.read_saved_views(),
         "fuyao": mask_key_status(),
     }
@@ -118,8 +92,6 @@ def _load_stock_detail(code: str) -> Dict[str, Any]:
     db.init_schema()
     all_data = _load_all_data()
     row = next((r for r in all_data["watchlist"] if r["code"] == pure), None)
-    if row is None:
-        row = next((r for r in all_data["radar"] if r["code"] == pure), None)
     if row is None:
         return {}
 
@@ -253,8 +225,8 @@ class DividendHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "id": vid, "saved_views": db.read_saved_views()})
 
         if path == "/api/refresh":
-            mode = str(body.get("mode", "watchlist"))
-            if mode not in ("watchlist", "index", "offline"):
+            mode = str(body.get("mode", "index"))
+            if mode not in ("watchlist", "index", "all", "offline"):
                 return self._send_json({"error": "不支持的更新模式"}, 400)
             started = _trigger_refresh(mode)
             return self._send_json({"started": started, "state": _REFRESH_STATE}, 202 if started else 409)

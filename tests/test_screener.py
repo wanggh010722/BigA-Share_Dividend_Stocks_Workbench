@@ -12,6 +12,7 @@ import pytest
 
 from src.backtest import calc_nav_metrics
 from src.config_loader import load_core_watchlist, load_screening_rules
+from src.data_history import compute_multi_window_metrics
 from src.database import DividendDB
 from src.db_cache import (
     get_cached_indicator_map,
@@ -39,6 +40,9 @@ def test_dual_track_dividend_prevents_inflation() -> None:
     assert to_thscode("600900") == "600900.SH"
     assert to_thscode("920000") == "920000.BJ"
     assert parse_cash_div_per_share("每10股派发现金红利4.89元") == 0.489
+    assert parse_cash_div_per_share("10送1股派10元(含税)") == 1.0
+    assert parse_cash_div_per_share("10转3.5股派2.1元(含税)") == 0.21
+    assert parse_cash_div_per_share("10送1股转增2股派5元(含税)") == 0.5
 
     # 模拟成都银行：2025年报 0.921 + 2026新增中报 0.489（若用365天会虚高至 1.410）
     hist = pd.DataFrame([
@@ -144,14 +148,26 @@ def test_db_cache_backtest_metrics_and_simsun_excel(tmp_path: Path) -> None:
     bm = calc_nav_metrics(nav)
     assert bm["总收益率%"] == 20.0 and bm["最大回撤%"] == 0.0
 
-    out_xlsx = tmp_path / "v2.xlsx"
+    out_xlsx = tmp_path / "v3.xlsx"
     wl = load_core_watchlist().head(3)
     scored = DividendScreener(load_screening_rules()).score_dataframe(wl.assign(dividend_yield_pct=4.5, consecutive_div_years=10))
-    export_workbench_excel(scored, pd.DataFrame([{"赛道": "公用事业", "数": 3}]), output_path=out_xlsx, radar_df=scored.head(1))
+    export_workbench_excel(scored, pd.DataFrame([{"赛道": "公用事业", "数": 3}]), output_path=out_xlsx)
     wb = openpyxl.load_workbook(out_xlsx)
     assert wb["核心红利池看板"]["A1"].font.name == "SimSun"
-    assert wb["双指数动态雷达池"]["A2"].font.name == "SimSun"
+    assert "双指数动态雷达池" not in wb.sheetnames
     assert "个人攒股台账" not in wb.sheetnames and "历史回测对比" not in wb.sheetnames
+
+    # 测试 1/3/5 年股价分位、股息率分位、波动回撤与股债息差
+    dates = pd.date_range("2021-12-01", periods=1260, freq="B")
+    px_fwd = pd.DataFrame({"trade_date": dates.strftime("%Y-%m-%d"), "close_price": np.linspace(10.0, 20.0, 1260)})
+    px_none = pd.DataFrame({"trade_date": dates.strftime("%Y-%m-%d"), "close_price": np.linspace(10.0, 20.0, 1260)})
+    dps_map = {2020: 0.5, 2021: 0.5, 2022: 0.6, 2023: 0.7, 2024: 0.8, 2025: 1.0}
+    eps_map = {2020: 1.0, 2021: 1.0, 2022: 1.2, 2023: 1.4, 2024: 1.6, 2025: 2.0}
+    mw = compute_multi_window_metrics(px_none, px_fwd, dps_map, eps_map, current_dy=5.0, current_pe=10.0, rf_yield_pct=1.55)
+    assert mw["px_pct_rank_1y"] == 100.0 and mw["px_pct_rank_5y"] == 100.0
+    assert mw["dy_pct_rank_5y"] is not None and mw["dy_spread_pct"] == 3.45
+    assert mw["earnings_yield_spread_pct"] == 8.45 and mw["drawdown_52w_high_pct"] == 0.0
+    assert mw["vol_1y_pct"] is not None and mw["dy_3y_avg_pct"] is not None
 
     vid = db.save_view("测试高息视图", '{"minDy": 5}')
     assert len(db.read_saved_views()) == 1

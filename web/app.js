@@ -1,22 +1,37 @@
-/* 红利研究院 - 主控制器（方案B：双行顶部筛选栏 + 左表右速览抽屉） */
+/* 红利研究院 - 主控制器（全部 132 只合并池，一页 20 条，双分位矩阵 + 拓展指标） */
 (function () {
-  const { renderRadar, renderWarnings, renderDetail, renderDataPage, sigHtml, scorePill, badges, fmt, esc } = window.DividendPages;
+  const { renderWarnings, renderDetail, renderDataPage, renderPctMatrix, sigHtml, scorePill, badges, fmt, esc } = window.DividendPages;
 
   const EXTRA_COLS = [
-    ["dy_365d_pct", "365天对照", "%"],
-    ["effective_target_yield_pct", "动态买点", "%"],
-    ["fcf_3y_to_div_3y", "3年FCF/分红", "x"],
-    ["dy_pct_rank_5y", "5年分位", "%"],
-    ["pe_ttm", "PE", ""],
-    ["pb", "PB", ""],
-    ["consecutive_div_years", "连红年数", ""],
+    ["px_pct_rank_1y", "股价1Y分位", "%", 1],
+    ["px_pct_rank_3y", "股价3Y分位", "%", 1],
+    ["px_pct_rank_5y", "股价5Y分位", "%", 1],
+    ["dy_pct_rank_1y", "股息1Y分位", "%", 1],
+    ["dy_pct_rank_3y", "股息3Y分位", "%", 1],
+    ["dy_pct_rank_5y", "股息5Y分位", "%", 1],
+    ["dy_3y_avg_pct", "3年平滑股息", "%", 2],
+    ["dy_365d_pct", "365天对照", "%", 2],
+    ["dy_spread_pct", "股债息差", "%", 2],
+    ["effective_target_yield_pct", "动态买点", "%", 2],
+    ["earnings_yield_spread_pct", "E/P利差", "%", 2],
+    ["pe_ttm", "PE", "", 2],
+    ["pe_pct_rank_3y", "PE3Y分位", "%", 1],
+    ["pe_pct_rank_5y", "PE5Y分位", "%", 1],
+    ["pb", "PB", "", 2],
+    ["max_dd_1y_pct", "1Y最大回撤", "%", 2],
+    ["vol_1y_pct", "1Y波动率", "%", 2],
+    ["drawdown_52w_high_pct", "距52周高点", "%", 2],
+    ["rebound_52w_low_pct", "较52周低点", "%", 2],
+    ["fcf_3y_to_div_3y", "3年FCF/分红", "x", 2],
+    ["cash_to_div_years", "现金垫(年)", "", 1],
+    ["consecutive_div_years", "连红年数", "", 0],
+    ["profit_yoy_pct", "利润同比", "%", 1],
   ];
 
   const state = {
     page: "pool",
     meta: {},
     watchlist: [],
-    radar: [],
     savedViews: [],
     fuyao: {},
     refreshState: {},
@@ -26,24 +41,23 @@
     sector: "ALL",
     minDy: 0,
     minScore: 0,
+    minDyRank5y: 0,
+    maxPxRank5y: 100,
     noFlag: false,
     onlyHf: false,
+    onlyCsi: false,
+    onlyLv: false,
     bothIdx: false,
     sortKey: "score",
     sortDir: "desc",
     pageNum: 1,
-    pageSize: 15,
+    pageSize: 20,
     selectedCode: "",
     detailCache: {},
     colMenuOpen: false,
-    visibleExtras: { dy_365d_pct: false, effective_target_yield_pct: false, fcf_3y_to_div_3y: false, dy_pct_rank_5y: true, pe_ttm: false, pb: false, consecutive_div_years: false },
-    radarOnlyBoth: false,
-    radarNoFlag: false,
-    radarSortKey: "dy_fy_pct",
-    radarSortDir: "desc",
+    visibleExtras: { dy_pct_rank_5y: true, px_pct_rank_5y: false },
     warnTab: "hard",
   };
-
   let pollTimer = null;
 
   function sortRows(rows, key, dir) {
@@ -62,13 +76,18 @@
     const q = state.search.trim().toLowerCase();
     const list = state.watchlist.filter((r) => {
       if (q && !`${r.code} ${r.name} ${r.sector} ${r.sub_sector || ""}`.toLowerCase().includes(q)) return false;
-      if (state.tier !== "ALL" && !String(r.tier || "").startsWith(state.tier)) return false;
+      if (state.tier === "EXT" && r.in_core_pool !== 0) return false;
+      else if (state.tier !== "ALL" && state.tier !== "EXT" && !String(r.tier || "").startsWith(state.tier)) return false;
       if (state.sig !== "ALL" && !String(r.action_signal || "").includes(state.sig)) return false;
       if (state.sector !== "ALL" && r.sector !== state.sector) return false;
       if (state.minDy > 0 && (r.dy_fy_pct == null || r.dy_fy_pct < state.minDy)) return false;
       if (state.minScore > 0 && (r.score == null || r.score < state.minScore)) return false;
+      if (state.minDyRank5y > 0 && (r.dy_pct_rank_5y == null || r.dy_pct_rank_5y < state.minDyRank5y)) return false;
+      if (state.maxPxRank5y < 100 && (r.px_pct_rank_5y == null || r.px_pct_rank_5y > state.maxPxRank5y)) return false;
       if (state.noFlag && (r.red_flag_count || 0) > 0) return false;
       if (state.onlyHf && !r.hard_filter_pass) return false;
+      if (state.onlyCsi && !r.in_csi_div) return false;
+      if (state.onlyLv && !r.in_low_vol) return false;
       if (state.bothIdx && !(r.in_csi_div && r.in_low_vol)) return false;
       return true;
     });
@@ -86,13 +105,14 @@
   }
 
   function updateChrome() {
-    const titles = { pool: "核心红利池", radar: "双指数雷达", detail: "个股深度透视", warnings: "排雷预警中心", data: "数据维护" };
+    const titles = { pool: "核心红利池", detail: "个股深度透视", warnings: "排雷预警中心", data: "数据维护" };
     document.getElementById("pagePill").textContent = titles[state.page] || "核心红利池";
     document.querySelectorAll("#mainNav .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === state.page));
-    const warnCnt = state.watchlist.filter((r) => (r.red_flag_count || 0) > 0).length;
-    document.getElementById("navWarnBadge").textContent = warnCnt;
+    document.getElementById("navPoolBadge").textContent = state.watchlist.length;
+    document.getElementById("navWarnBadge").textContent = state.watchlist.filter((r) => (r.red_flag_count || 0) > 0).length;
     document.getElementById("topMetaText").textContent = `行情 ${state.meta.last_trade_date || "-"} · 10Y国债 ${fmt(state.meta.rf_yield, "%")}`;
     document.getElementById("sidebarMeta").innerHTML = `
+      <div>合并总池：${state.watchlist.length} 只</div>
       <div>行情日期：${esc(state.meta.last_trade_date || "-")}</div>
       <div>10Y国债：${fmt(state.meta.rf_yield, "%")}</div>
       <div>数据源：${state.fuyao && state.fuyao.configured ? "同花顺扶摇 API" : "AkShare 备用"}</div>`;
@@ -119,14 +139,16 @@
       <div class="card filter-card">
         <div class="filter-row">
           <div class="pill-group"><span class="group-label">梯队：</span>
-            ${[["ALL", "全部"], ["T1", "T1压舱石"], ["T2", "T2稳健"], ["T3", "T3弹性"]].map(([k, l]) => `<button class="pill ${state.tier === k ? "active" : ""}" data-tier="${k}">${l}</button>`).join("")}
+            ${[["ALL", "全部"], ["T1", "T1"], ["T2", "T2"], ["T3", "T3"], ["EXT", "指数纳入"]].map(([k, l]) => `<button class="pill ${state.tier === k ? "active" : ""}" data-tier="${k}">${l}</button>`).join("")}
           </div>
           <div class="pill-group"><span class="group-label">信号：</span>
             ${[["ALL", "全部"], ["击球区", "击球区"], ["观察", "观察"], ["预警", "预警"], ["回调", "待回调"]].map(([k, l]) => `<button class="pill ${state.sig === k ? "active" : ""}" data-sig="${k}">${l}</button>`).join("")}
           </div>
-          <label class="chk-label"><input type="checkbox" id="chkNoFlag" ${state.noFlag ? "checked" : ""}/>仅无红旗</label>
-          <label class="chk-label"><input type="checkbox" id="chkOnlyHf" ${state.onlyHf ? "checked" : ""}/>仅过硬筛选</label>
+          <label class="chk-label"><input type="checkbox" id="chkCsi" ${state.onlyCsi ? "checked" : ""}/>中证红利</label>
+          <label class="chk-label"><input type="checkbox" id="chkLv" ${state.onlyLv ? "checked" : ""}/>红利低波</label>
           <label class="chk-label"><input type="checkbox" id="chkBothIdx" ${state.bothIdx ? "checked" : ""}/>双指数重合</label>
+          <label class="chk-label"><input type="checkbox" id="chkNoFlag" ${state.noFlag ? "checked" : ""}/>仅无红旗</label>
+          <label class="chk-label"><input type="checkbox" id="chkOnlyHf" ${state.onlyHf ? "checked" : ""}/>过硬筛选</label>
         </div>
         <div class="filter-row">
           <select id="selSector" class="ctrl-select"><option value="ALL">赛道：全部</option>${sectors.map((s) => `<option value="${esc(s)}" ${state.sector === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
@@ -135,6 +157,16 @@
             <option value="3.5" ${state.minDy === 3.5 ? "selected" : ""}>股息率 ≥ 3.5%</option>
             <option value="4.5" ${state.minDy === 4.5 ? "selected" : ""}>股息率 ≥ 4.5%</option>
             <option value="5.5" ${state.minDy === 5.5 ? "selected" : ""}>股息率 ≥ 5.5%</option>
+          </select>
+          <select id="selMinDyRk" class="ctrl-select">
+            <option value="0" ${state.minDyRank5y === 0 ? "selected" : ""}>股息5Y分位：不限</option>
+            <option value="60" ${state.minDyRank5y === 60 ? "selected" : ""}>股息5Y分位 ≥ 60%</option>
+            <option value="80" ${state.minDyRank5y === 80 ? "selected" : ""}>股息5Y分位 ≥ 80%</option>
+          </select>
+          <select id="selMaxPxRk" class="ctrl-select">
+            <option value="100" ${state.maxPxRank5y === 100 ? "selected" : ""}>股价5Y分位：不限</option>
+            <option value="40" ${state.maxPxRank5y === 40 ? "selected" : ""}>股价5Y分位 ≤ 40%</option>
+            <option value="20" ${state.maxPxRank5y === 20 ? "selected" : ""}>股价5Y分位 ≤ 20%</option>
           </select>
           <select id="selMinScore" class="ctrl-select">
             <option value="0" ${state.minScore === 0 ? "selected" : ""}>五维分：不限</option>
@@ -149,19 +181,19 @@
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">筛选标的数</div><div class="kpi-val num">${rows.length} <span style="font-size:13px;font-weight:400;color:#64748b">只</span></div><div class="kpi-sub">核心池共 ${state.watchlist.length} 只</div></div>
-        <div class="kpi-card"><div class="kpi-label">击球区标的</div><div class="kpi-val accent num">${hitCnt} <span style="font-size:13px;font-weight:400;color:#64748b">只</span></div><div class="kpi-sub">占比 ${rows.length ? (hitCnt / rows.length * 100).toFixed(1) : "0.0"}%</div></div>
-        <div class="kpi-card"><div class="kpi-label">平均财年股息率</div><div class="kpi-val num">${fmt(avgDy, "%")}</div><div class="kpi-sub">已剔除1.5年叠期虚高</div></div>
-        <div class="kpi-card"><div class="kpi-label">10Y国债基准</div><div class="kpi-val num">${fmt(state.meta.rf_yield, "%")}</div><div class="kpi-sub">利差 ${avgDy != null ? "+" + (avgDy - state.meta.rf_yield).toFixed(2) + "%" : "-"}</div></div>
+        <div class="kpi-card"><div class="kpi-label">当前筛选标的</div><div class="kpi-val num">${rows.length} <span style="font-size:13px;font-weight:400;color:#64748b">只</span></div><div class="kpi-sub">含精选 ${state.meta.core_count || 60} + 双指数动态纳入 ${state.meta.added_from_index || 0}</div></div>
+        <div class="kpi-card"><div class="kpi-label">击球区标的</div><div class="kpi-val accent num">${hitCnt} <span style="font-size:13px;font-weight:400;color:#64748b">只</span></div><div class="kpi-sub">占比 ${rows.length ? (hitCnt / rows.length * 100).toFixed(1) : "0.0"}% · 双指数重合 ${state.meta.both_idx_count || 0} 只</div></div>
+        <div class="kpi-card"><div class="kpi-label">平均财年股息率</div><div class="kpi-val num">${fmt(avgDy, "%")}</div><div class="kpi-sub">归属财年合并口径（防叠期）</div></div>
+        <div class="kpi-card"><div class="kpi-label">10Y国债基准</div><div class="kpi-val num">${fmt(state.meta.rf_yield, "%")}</div><div class="kpi-sub">平均股债息差 ${avgDy != null ? "+" + (avgDy - state.meta.rf_yield).toFixed(2) + "%" : "-"}</div></div>
       </div>
 
       <div class="split-grid">
         <div class="card table-card">
           <div class="table-head-bar">
-            <span class="table-title">核心红利标的（点击任意行右侧实时速览，点击蓝色简称直达深度透视）</span>
+            <span class="table-title">全部红利标的（每页 ${state.pageSize} 条 · 点击行联动右侧速览，点击简称进透视）</span>
             <div class="col-pop-wrap">
-              <button class="btn btn-sm btn-default" id="btnColMenu">列配置 ▾</button>
-              <div id="colPop" class="col-pop ${state.colMenuOpen ? "" : "hidden"}">
+              <button class="btn btn-sm btn-default" id="btnColMenu">列配置（含1/3/5Y分位与拓展指标）▾</button>
+              <div id="colPop" class="col-pop ${state.colMenuOpen ? "" : "hidden"}" style="width:200px;max-height:360px;overflow-y:auto;">
                 ${EXTRA_COLS.map(([k, lbl]) => `<label class="chk-label"><input type="checkbox" data-col="${k}" ${state.visibleExtras[k] ? "checked" : ""}/>${lbl}</label>`).join("")}
               </div>
             </div>
@@ -183,11 +215,11 @@
                   <td style="color:#475569">${esc(r.sector)}</td>
                   <td class="ta-r num">${fmt(r.price)}</td>
                   <td class="ta-r num" style="font-weight:600">${fmt(r.dy_fy_pct, "%")}</td>
-                  <td class="ta-r num">${fmt(r.official_roe_pct, "%")}</td>
-                  ${activeExtras.map(([k, , suf]) => `<td class="ta-r num">${k === "consecutive_div_years" ? (r[k] ?? "-") : fmt(r[k], suf, k === "dy_pct_rank_5y" ? 1 : 2)}</td>`).join("")}
+                  <td class="ta-r num">${fmt(r.official_roe_pct ?? r.roe_pct, "%")}</td>
+                  ${activeExtras.map(([k, , suf, dec]) => `<td class="ta-r num">${k === "consecutive_div_years" ? (r[k] ?? "-") : fmt(r[k], suf, dec)}</td>`).join("")}
                   <td class="ta-c">${scorePill(r.score)}</td>
                   <td class="ta-c">${sigHtml(r.action_signal)}</td>
-                </tr>`).join("") : '<tr><td colspan="12" class="ta-c" style="padding:36px;color:#94a3b8;">没有符合当前条件的标的，请放宽筛选或点击重置。</td></tr>'}
+                </tr>`).join("") : '<tr><td colspan="20" class="ta-c" style="padding:36px;color:#94a3b8;">没有符合当前条件的标的，请放宽筛选或点击重置。</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -195,7 +227,7 @@
             <span>共 ${rows.length} 条 · 第 ${state.pageNum} / ${totalPages} 页</span>
             <div class="pager-btns">
               <select id="selPageSize" class="ctrl-select" style="height:26px;">
-                ${[15, 25, 60].map((n) => `<option value="${n}" ${state.pageSize === n ? "selected" : ""}>${n}条/页</option>`).join("")}
+                ${[20, 40, 150].map((n) => `<option value="${n}" ${state.pageSize === n ? "selected" : ""}>${n >= 150 ? "全部/页" : `${n}条/页`}</option>`).join("")}
               </select>
               <button class="pg-btn" id="pgPrev" ${state.pageNum <= 1 ? "disabled" : ""}>‹</button>
               ${Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => `<button class="pg-btn ${p === state.pageNum ? "active" : ""}" data-pg="${p}">${p}</button>`).join("")}
@@ -219,23 +251,24 @@
     return `
       <div class="pv-head">
         <div>
-          <div class="pv-title">${esc(s.name)} <span class="code-sub num" style="font-size:12px;">${esc(s.code)}</span></div>
-          <div class="pv-sub">${esc(s.sector)} · ${esc(String(s.tier || "").split("-")[0])} · ${isFin ? "金融股不适用FCF" : `现金垫 ${fmt(s.cash_to_div_years, "年", 1)}`} · ${esc(s.div_freq_shift || "")}</div>
+          <div class="pv-title">${esc(s.name)} <span class="code-sub num" style="font-size:12px;">${esc(s.code)}</span>${badges(s)}</div>
+          <div class="pv-sub">${esc(s.sector)} · ${isFin ? "金融股不适用FCF" : `现金垫 ${fmt(s.cash_to_div_years, "年", 1)}`} · ${esc(s.div_freq_shift || "")}</div>
         </div>
         ${sigHtml(s.action_signal)}
       </div>
-      <div class="pv-stats">
-        <div class="pv-stat"><div class="l">财年股息率</div><div class="v num">${fmt(s.dy_fy_pct, "%")}</div></div>
-        <div class="pv-stat"><div class="l">365天对照</div><div class="v num">${fmt(s.dy_365d_pct, "%")}</div></div>
-        <div class="pv-stat"><div class="l">动态买点</div><div class="v num" style="color:#1677ff">${fmt(s.effective_target_yield_pct, "%")}</div></div>
-        <div class="pv-stat"><div class="l">5年分位</div><div class="v num">${fmt(s.dy_pct_rank_5y, "%", 1)}</div></div>
+      <div>${renderPctMatrix(s)}</div>
+      <div class="mini-ext-grid">
+        <div class="mini-ext"><div class="l">股债息差</div><div class="v num">${fmt(s.dy_spread_pct, "%")}</div></div>
+        <div class="mini-ext"><div class="l">3年平滑息</div><div class="v num">${fmt(s.dy_3y_avg_pct, "%")}</div></div>
+        <div class="mini-ext"><div class="l">1Y波动率</div><div class="v num">${fmt(s.vol_1y_pct, "%")}</div></div>
+        <div class="mini-ext"><div class="l">距52周高点</div><div class="v num">${fmt(s.drawdown_52w_high_pct, "%")}</div></div>
       </div>
       <div class="chart-box">
-        <div class="chart-title"><span>近5年股价与历史股息率通道</span><span class="chart-legend"><span style="color:#1677ff">— 价</span><span style="color:#d97706">-- 息</span></span></div>
+        <div class="chart-title"><span>近5年股价与历史股息率通道</span><span class="chart-legend"><span style="color:#8f2633">— 价</span><span style="color:#b8860b">-- 息</span></span></div>
         <div id="pvDualChart"><div style="padding:26px;text-align:center;color:#94a3b8;font-size:11px;">加载中…</div></div>
       </div>
       <div class="chart-box">
-        <div class="chart-title"><span>${isFin ? "近4年营收与归母净利(亿)" : "近4年归母净利与FCF(亿)"}</span><span class="chart-legend"><span style="color:#1677ff">■ ${isFin ? "营收" : "净利"}</span><span style="color:#0891b2">■ ${isFin ? "净利" : "FCF"}</span></span></div>
+        <div class="chart-title"><span>${isFin ? "近4年营收与归母净利(亿)" : "近4年归母净利与FCF(亿)"}</span><span class="chart-legend"><span style="color:#8f2633">■ ${isFin ? "营收" : "净利"}</span><span style="color:#c59b52">■ ${isFin ? "净利" : "FCF"}</span></span></div>
         <div id="pvBarChart"></div>
       </div>
       <div>
@@ -246,7 +279,7 @@
         <strong>排雷诊断：</strong>${esc(s.red_flags || "无明显红旗")}${s.watch_notes && s.watch_notes !== "-" ? `<div style="margin-top:3px;color:#475569;">观察：${esc(s.watch_notes)}</div>` : ""}
       </div>
       <div class="pv-footer">
-        <span style="font-size:11px;color:#64748b">连红 ${s.consecutive_div_years ?? "-"} 年 · 派息率 ${fmt(s.payout_ratio_pct, "%")}</span>
+        <span style="font-size:11px;color:#64748b">连红 ${s.consecutive_div_years ?? "-"} 年 · 1Y回撤 ${fmt(s.max_dd_1y_pct, "%")}</span>
         <button class="btn btn-sm btn-outline-blue" id="pvGoDetail">查看完整透视 →</button>
       </div>`;
   }
@@ -263,22 +296,25 @@
   function bindPoolEvents(root, sel) {
     root.querySelectorAll("[data-tier]").forEach((b) => { b.onclick = () => { state.tier = b.dataset.tier; state.pageNum = 1; render(); }; });
     root.querySelectorAll("[data-sig]").forEach((b) => { b.onclick = () => { state.sig = b.dataset.sig; state.pageNum = 1; render(); }; });
+    root.querySelector("#chkCsi").onchange = (e) => { state.onlyCsi = e.target.checked; state.pageNum = 1; render(); };
+    root.querySelector("#chkLv").onchange = (e) => { state.onlyLv = e.target.checked; state.pageNum = 1; render(); };
+    root.querySelector("#chkBothIdx").onchange = (e) => { state.bothIdx = e.target.checked; state.pageNum = 1; render(); };
     root.querySelector("#chkNoFlag").onchange = (e) => { state.noFlag = e.target.checked; state.pageNum = 1; render(); };
     root.querySelector("#chkOnlyHf").onchange = (e) => { state.onlyHf = e.target.checked; state.pageNum = 1; render(); };
-    root.querySelector("#chkBothIdx").onchange = (e) => { state.bothIdx = e.target.checked; state.pageNum = 1; render(); };
     root.querySelector("#selSector").onchange = (e) => { state.sector = e.target.value; state.pageNum = 1; render(); };
     root.querySelector("#selMinDy").onchange = (e) => { state.minDy = parseFloat(e.target.value); state.pageNum = 1; render(); };
+    root.querySelector("#selMinDyRk").onchange = (e) => { state.minDyRank5y = parseFloat(e.target.value); state.pageNum = 1; render(); };
+    root.querySelector("#selMaxPxRk").onchange = (e) => { state.maxPxRank5y = parseFloat(e.target.value); state.pageNum = 1; render(); };
     root.querySelector("#selMinScore").onchange = (e) => { state.minScore = parseFloat(e.target.value); state.pageNum = 1; render(); };
     root.querySelector("#btnReset").onclick = () => {
-      state.tier = "ALL"; state.sig = "ALL"; state.sector = "ALL"; state.minDy = 0; state.minScore = 0;
-      state.noFlag = false; state.onlyHf = false; state.bothIdx = false; state.search = ""; state.pageNum = 1;
+      Object.assign(state, { tier: "ALL", sig: "ALL", sector: "ALL", minDy: 0, minScore: 0, minDyRank5y: 0, maxPxRank5y: 100, noFlag: false, onlyHf: false, onlyCsi: false, onlyLv: false, bothIdx: false, search: "", pageNum: 1 });
       document.getElementById("globalSearchInput").value = "";
       render();
     };
     root.querySelector("#btnSaveView").onclick = async () => {
-      const name = window.prompt("请输入常用筛选视图名称（如：高息无雷消费）：");
+      const name = window.prompt("请输入常用筛选视图名称（如：低估低波双指数）：");
       if (!name || !name.trim()) return;
-      const cfg = { tier: state.tier, sig: state.sig, sector: state.sector, minDy: state.minDy, minScore: state.minScore, noFlag: state.noFlag, onlyHf: state.onlyHf, bothIdx: state.bothIdx };
+      const cfg = { tier: state.tier, sig: state.sig, sector: state.sector, minDy: state.minDy, minScore: state.minScore, minDyRank5y: state.minDyRank5y, maxPxRank5y: state.maxPxRank5y, noFlag: state.noFlag, onlyHf: state.onlyHf, onlyCsi: state.onlyCsi, onlyLv: state.onlyLv, bothIdx: state.bothIdx };
       const r = await fetch("/api/views", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim(), config: cfg }) });
       const j = await r.json();
       if (j.ok) { state.savedViews = j.saved_views; render(); }
@@ -288,7 +324,7 @@
         const v = state.savedViews.find((x) => String(x.id) === el.dataset.applyView);
         if (!v) return;
         const c = JSON.parse(v.config_json || "{}");
-        Object.assign(state, { tier: c.tier || "ALL", sig: c.sig || "ALL", sector: c.sector || "ALL", minDy: c.minDy || 0, minScore: c.minScore || 0, noFlag: !!c.noFlag, onlyHf: !!c.onlyHf, bothIdx: !!c.bothIdx, pageNum: 1 });
+        Object.assign(state, { tier: c.tier || "ALL", sig: c.sig || "ALL", sector: c.sector || "ALL", minDy: c.minDy || 0, minScore: c.minScore || 0, minDyRank5y: c.minDyRank5y || 0, maxPxRank5y: c.maxPxRank5y ?? 100, noFlag: !!c.noFlag, onlyHf: !!c.onlyHf, onlyCsi: !!c.onlyCsi, onlyLv: !!c.onlyLv, bothIdx: !!c.bothIdx, pageNum: 1 });
         render();
       };
     });
@@ -310,12 +346,8 @@
         render();
       };
     });
-    root.querySelectorAll("tbody tr[data-row]").forEach((tr) => {
-      tr.onclick = () => { state.selectedCode = tr.dataset.row; render(); };
-    });
-    root.querySelectorAll("[data-open]").forEach((el) => {
-      el.onclick = (e) => { e.stopPropagation(); openDetail(el.dataset.open); };
-    });
+    root.querySelectorAll("tbody tr[data-row]").forEach((tr) => { tr.onclick = () => { state.selectedCode = tr.dataset.row; render(); }; });
+    root.querySelectorAll("[data-open]").forEach((el) => { el.onclick = (e) => { e.stopPropagation(); openDetail(el.dataset.open); }; });
     root.querySelector("#selPageSize").onchange = (e) => { state.pageSize = parseInt(e.target.value, 10); state.pageNum = 1; render(); };
     root.querySelector("#pgPrev").onclick = () => { if (state.pageNum > 1) { state.pageNum--; render(); } };
     root.querySelector("#pgNext").onclick = () => { state.pageNum++; render(); };
@@ -343,18 +375,10 @@
   function updateRefreshBanner() {
     const el = document.getElementById("refreshBanner");
     const rs = state.refreshState || {};
-    if (rs.running) {
-      el.classList.remove("hidden");
-      el.textContent = `后台正在执行 ${rs.mode} 数据更新（启动于 ${rs.started_at}），完成后将自动刷新页面…`;
-    } else if (rs.finished_at && rs.ok === true) {
-      el.classList.remove("hidden");
-      el.textContent = `数据更新已完成（${rs.finished_at}），看板与宋体 Excel 已同步为最新结果。`;
-    } else if (rs.finished_at && rs.ok === false) {
-      el.classList.remove("hidden");
-      el.textContent = `数据更新异常（${rs.finished_at}），请进入「数据维护」查看日志。`;
-    } else {
-      el.classList.add("hidden");
-    }
+    if (rs.running) { el.classList.remove("hidden"); el.textContent = `后台正在动态更新全部个股（含双指数成分与1/3/5年分位，启动于 ${rs.started_at}）…`; }
+    else if (rs.finished_at && rs.ok === true) { el.classList.remove("hidden"); el.textContent = `全部个股更新完成（${rs.finished_at}），看板与宋体 Excel 已同步。`; }
+    else if (rs.finished_at && rs.ok === false) { el.classList.remove("hidden"); el.textContent = `更新异常（${rs.finished_at}），请进入「数据维护」查看日志。`; }
+    else el.classList.add("hidden");
   }
 
   function startPoll() {
@@ -366,29 +390,19 @@
       state.refreshState = rs;
       updateRefreshBanner();
       if (!rs.running) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        if (wasRunning && rs.ok) {
-          state.detailCache = {};
-          await loadDashboard();
-        } else if (state.page === "data") {
-          render();
-        }
+        clearInterval(pollTimer); pollTimer = null;
+        if (wasRunning && rs.ok) { state.detailCache = {}; await loadDashboard(); }
+        else if (state.page === "data") render();
       }
     }, 2500);
   }
 
-  const helpers = {
-    sortRows, rerender: render, openDetail,
-    goPage: (p) => { state.page = p; render(); },
-    triggerRefresh,
-  };
+  const helpers = { sortRows, rerender: render, openDetail, goPage: (p) => { state.page = p; render(); }, triggerRefresh };
 
   function render() {
     updateChrome();
     const root = document.getElementById("workspace");
     if (state.page === "pool") renderPool(root);
-    else if (state.page === "radar") renderRadar(root, state, helpers);
     else if (state.page === "warnings") renderWarnings(root, state, helpers);
     else if (state.page === "data") renderDataPage(root, state, helpers);
     else if (state.page === "detail") {
@@ -403,7 +417,6 @@
     const d = await r.json();
     state.meta = d.meta || {};
     state.watchlist = d.watchlist || [];
-    state.radar = d.radar || [];
     state.savedViews = d.saved_views || [];
     state.fuyao = d.fuyao || {};
     if (!state.selectedCode && state.watchlist.length) state.selectedCode = state.watchlist[0].code;
@@ -422,7 +435,7 @@
     const si = document.getElementById("globalSearchInput");
     si.addEventListener("input", () => { state.search = si.value; state.pageNum = 1; render(); });
     document.getElementById("globalSearchBtn").onclick = () => { state.search = si.value; state.pageNum = 1; render(); };
-    document.getElementById("topRefreshBtn").onclick = () => triggerRefresh("watchlist");
+    document.getElementById("topRefreshBtn").onclick = () => triggerRefresh("index");
     loadDashboard();
   });
 })();

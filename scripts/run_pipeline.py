@@ -1,4 +1,4 @@
-"""大A攒股收息工作台 - V2 数据更新、双指数雷达、五维打分与宋体 Excel 导出流水线。"""
+"""红利研究院 - 一键更新合并池（精选池 ∪ 中证红利 ∪ 红利低波）、1/3/5年分位与宋体Excel。"""
 from __future__ import annotations
 
 import argparse
@@ -14,29 +14,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import pandas as pd
 
-from src.config_loader import PROCESSED_DATA_DIR, load_core_watchlist, load_screening_rules
+from src.config_loader import load_core_watchlist, load_screening_rules
 from src.data_fetcher import AShareDividendFetcher, create_fetcher, fetch_cn_10y_bond_yield
 from src.database import DividendDB
 from src.db_cache import read_index_membership, replace_index_membership
 from src.dividend_metrics import strip_code
-from src.portfolio import evaluate_portfolio
+from src.industry_map import read_industry_map, sync_ths_industry_map
+from src.pool_loader import load_unified_scored_pool
 from src.report_exporter import export_workbench_excel
-from src.screener import DividendScreener
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def _annotate_index_flags(df: pd.DataFrame, db: DividendDB) -> pd.DataFrame:
-    out = df.copy()
-    m922 = set(read_index_membership(db, "000922")["code"].astype(str).str.zfill(6))
-    m269 = set(read_index_membership(db, "H30269")["code"].astype(str).str.zfill(6))
-    out["in_csi_div"] = out["code"].apply(lambda c: 1 if strip_code(c) in m922 else 0)
-    out["in_low_vol"] = out["code"].apply(lambda c: 1 if strip_code(c) in m269 else 0)
-    return out
-
-
-def run(mode: str = "watchlist", source: str = "auto", full_a_limit: int = 120) -> Path:
+def run(mode: str = "index", source: str = "auto") -> Path:
     db = DividendDB()
     db.init_schema()
     rules = load_screening_rules()
@@ -44,7 +35,6 @@ def run(mode: str = "watchlist", source: str = "auto", full_a_limit: int = 120) 
     watchlist_df = load_core_watchlist()
     db.upsert_watchlist(watchlist_df, replace_all=True)
     wl_codes: List[str] = [strip_code(c) for c in watchlist_df["code"].tolist()]
-    wl_set: Set[str] = set(wl_codes)
     sector_map: Dict[str, str] = {strip_code(r["code"]): str(r["sector"]) for _, r in watchlist_df.iterrows()}
 
     ds_note = "离线本地数仓"
@@ -63,53 +53,58 @@ def run(mode: str = "watchlist", source: str = "auto", full_a_limit: int = 120) 
 
         fetcher, ds_note = create_fetcher(preferred=preferred, db=db)
         logger.info("当前数据源: %s", ds_note)
-        if mode == "full_a" or getattr(fetcher, "source_name", "") == "fuyao":
-            spot_df = fetcher.fetch_all_a_spot()
-        else:
-            spot_df = watchlist_df[["code", "name"]].copy()
-            spot_df["code"] = spot_df["code"].apply(strip_code)
-            for col in ("price", "pe_ttm", "pb", "market_cap_billion"):
-                spot_df[col] = float("nan")
 
+        # 动态拉取中证红利(000922) 与 红利低波(H30269) 成分股并合并入全部个股
         target_codes: List[str] = list(wl_codes)
         target_set: Set[str] = set(target_codes)
-
-        # 顺带尝试更新双指数成分映射（index 模式必拉；watchlist 模式若缓存为空也拉一次）
-        need_idx = (mode == "index") or read_index_membership(db, "000922").empty
-        if need_idx:
+        if mode in ("index", "all"):
             ak_fb = AShareDividendFetcher()
             today_str = datetime.now().strftime("%Y-%m-%d")
             for idx_code in ("000922", "H30269"):
                 try:
                     cons = fetcher.fetch_index_constituents(idx_code)
                 except Exception as exc:
-                    logger.info("主源未返回指数 %s 成分(%s)，改用 AkShare 中证指数接口", idx_code, str(exc)[:80])
+                    logger.info("主源未返回指数 %s 成分(%s)，改用 AkShare 中证指数接口", idx_code, str(exc)[:70])
                     cons = ak_fb.fetch_index_constituents(idx_code)
                 if not cons.empty:
                     replace_index_membership(db, idx_code, cons, today_str)
-                    logger.info("已更新指数 %s 成分股: %d 只", idx_code, len(cons))
-                    if mode == "index":
-                        for c in cons["code"].apply(strip_code).tolist():
-                            if c not in target_set:
-                                target_codes.append(c)
-                                target_set.add(c)
+                    logger.info("已同步指数 %s 成分股: %d 只", idx_code, len(cons))
+                    for c in cons["code"].apply(strip_code).tolist():
+                        if c not in target_set:
+                            target_codes.append(c)
+                            target_set.add(c)
 
-        if mode == "full_a" and not spot_df.empty:
-            cands = spot_df[~spot_df["name"].astype(str).str.contains("ST|退", case=False, na=False)]
-            for c in cands["code"].apply(strip_code).head(full_a_limit).tolist():
-                if c not in target_set:
-                    target_codes.append(c)
-                    target_set.add(c)
+        if getattr(fetcher, "source_name", "") == "fuyao":
+            spot_df = fetcher.fetch_all_a_spot()
+            ind_map = sync_ths_industry_map(fetcher.client, db, target_codes)
+            for c in target_codes:
+                if c not in sector_map and c in ind_map:
+                    sector_map[c] = ind_map[c]
+        else:
+            spot_df = watchlist_df[["code", "name"]].copy()
+            spot_df["code"] = spot_df["code"].apply(strip_code)
+            for col in ("price", "pe_ttm", "pb", "market_cap_billion"):
+                spot_df[col] = float("nan")
+            ind_map = read_industry_map(db)
+            for c in target_codes:
+                if c not in sector_map and c in ind_map:
+                    sector_map[c] = ind_map[c]
 
-        logger.info("开始拉取 %d 只标的（核心池 %d 只同步官方年报ROE与5年历史分位）...", len(target_codes), len(wl_codes))
+        logger.info("开始全量拉取合并池 %d 只标的（含 1/3/5 年双分位、波动回撤与官方 ROE 缓存）...", len(target_codes))
         if getattr(fetcher, "source_name", "") == "fuyao":
             enriched_df, div_hist_df = fetcher.enrich_snapshots_with_dividends(
-                spot_df, target_codes, sector_map=sector_map, history_codes=wl_codes
+                spot_df, target_codes, sector_map=sector_map, history_codes=target_codes
             )
         else:
             enriched_df, div_hist_df = fetcher.enrich_snapshots_with_dividends(spot_df, target_codes, sector_map=sector_map)
 
-        enriched_df = _annotate_index_flags(enriched_df, db)
+        m922 = set(read_index_membership(db, "000922")["code"].astype(str).str.zfill(6))
+        m269 = set(read_index_membership(db, "H30269")["code"].astype(str).str.zfill(6))
+        wl_set = set(wl_codes)
+        enriched_df["in_core_pool"] = enriched_df["code"].apply(lambda c: 1 if strip_code(c) in wl_set else 0)
+        enriched_df["in_csi_div"] = enriched_df["code"].apply(lambda c: 1 if strip_code(c) in m922 else 0)
+        enriched_df["in_low_vol"] = enriched_df["code"].apply(lambda c: 1 if strip_code(c) in m269 else 0)
+
         snap_dt = str(enriched_df["trade_date"].dropna().max()) if "trade_date" in enriched_df.columns and enriched_df["trade_date"].notna().any() else datetime.now().strftime("%Y-%m-%d")
         db.save_market_snapshots(enriched_df, snapshot_date=snap_dt)
         db.save_dividend_history(div_hist_df, replace_codes=target_codes)
@@ -123,31 +118,10 @@ def run(mode: str = "watchlist", source: str = "auto", full_a_limit: int = 120) 
         if rf_saved:
             rules.setdefault("benchmark", {})["cn_10y_bond_yield_pct"] = float(rf_saved)
             rules["benchmark"]["cn_10y_bond_yield_date"] = db.get_meta("cn_10y_bond_yield_date")
-        ds_note = db.get_meta("last_data_source", "离线本地数仓")
 
-    snaps = _annotate_index_flags(db.read_latest_snapshots(), db)
-    screener = DividendScreener(rules)
-
-    # 核心池 60 只打分
-    wl_merged = watchlist_df.merge(snaps.drop(columns=["name", "in_csi_div", "in_low_vol"], errors="ignore"), on="code", how="left")
-    wl_merged = _annotate_index_flags(wl_merged, db)
-    scored_wl = screener.score_dataframe(wl_merged)
-
-    # 双指数雷达池（不在核心池内但已拉到快照的成分股）
-    radar_sn = snaps[~snaps["code"].isin(wl_set) & ((snaps["in_csi_div"] == 1) | (snaps["in_low_vol"] == 1))].copy()
-    if not radar_sn.empty:
-        radar_sn["tier"] = "双指数雷达池"
-        radar_sn["sector"] = radar_sn["name"].apply(
-            lambda n: "银行" if any(k in str(n) for k in ("银行", "农商", "城商")) else ("保险" if any(k in str(n) for k in ("保险", "人保", "平安", "太保", "人寿")) else "指数候选")
-        )
-        radar_sn["sub_sector"] = "-"
-        radar_sn["target_yield_buy_pct"] = None
-        scored_radar = screener.score_dataframe(radar_sn)
-    else:
-        scored_radar = pd.DataFrame()
-
+    scored, pool_stats = load_unified_scored_pool(db, rules)
     sector_summary = (
-        scored_wl.groupby("sector", as_index=False)
+        scored.groupby("sector", as_index=False)
         .agg(
             标的数量=("code", "count"),
             平均财年股息率=("dividend_yield_pct", "mean"),
@@ -159,25 +133,21 @@ def run(mode: str = "watchlist", source: str = "auto", full_a_limit: int = 120) 
         .round(2)
         .sort_values(by="平均五维分", ascending=False)
     )
-
-    warning_df = scored_wl[
-        (scored_wl["red_flag_count"] > 0)
-        | (~scored_wl.get("div_freq_shift", pd.Series("", index=scored_wl.index)).astype(str).str.contains("稳定"))
+    warning_df = scored[
+        (scored["red_flag_count"] > 0)
+        | (~scored.get("div_freq_shift", pd.Series("", index=scored.index)).astype(str).str.contains("稳定"))
     ].copy()
-    out_path = export_workbench_excel(
-        scored_wl, sector_summary, radar_df=scored_radar, warning_df=warning_df,
-    )
-    logger.info("红利研究院宋体 Excel 看板已生成: %s", out_path)
+    out_path = export_workbench_excel(scored, sector_summary, warning_df=warning_df)
+    logger.info("红利研究院合并池（%d 只）宋体 Excel 看板已生成: %s", pool_stats["total"], out_path)
     return out_path
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="大A攒股收息工作台 V2 数据更新流水线")
-    parser.add_argument("--mode", choices=["watchlist", "index", "full_a", "offline"], default="watchlist")
+    parser = argparse.ArgumentParser(description="红利研究院合并池数据更新流水线")
+    parser.add_argument("--mode", choices=["index", "all", "watchlist", "offline"], default="index")
     parser.add_argument("--source", choices=["auto", "fuyao", "akshare"], default="auto")
-    parser.add_argument("--full-a-limit", type=int, default=120)
     args = parser.parse_args()
-    run(mode=args.mode, source=args.source, full_a_limit=args.full_a_limit)
+    run(mode=args.mode, source=args.source)
 
 
 if __name__ == "__main__":
