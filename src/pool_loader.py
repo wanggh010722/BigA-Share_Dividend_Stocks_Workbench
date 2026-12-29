@@ -66,7 +66,11 @@ def load_unified_scored_pool(db: DividendDB, rules: Dict) -> tuple[pd.DataFrame,
     rf = float(rules.get("benchmark", {}).get("cn_10y_bond_yield_pct", 1.5497))
     if "dy_spread_pct" not in merged.columns:
         merged["dy_spread_pct"] = pd.NA
-    dy_col = merged["dy_fy_pct"] if "dy_fy_pct" in merged.columns else merged["dividend_yield_pct"]
+    dy_col = (
+        merged["dy_fy_pct"]
+        if "dy_fy_pct" in merged.columns
+        else (merged["dividend_yield_pct"] if "dividend_yield_pct" in merged.columns else pd.Series(pd.NA, index=merged.index))
+    )
     merged["dy_spread_pct"] = merged["dy_spread_pct"].where(
         merged["dy_spread_pct"].notna(),
         (pd.to_numeric(dy_col, errors="coerce") - rf).round(2),

@@ -41,7 +41,10 @@ def compute_snapshot_diff(
     if current_scored.empty:
         return {"has_baseline": False, "current_date": "-", "prev_date": "-", "events": [], "by_code": {}}
 
-    cur_date = str(current_scored["trade_date"].dropna().max())[:10] if "trade_date" in current_scored.columns and current_scored["trade_date"].notna().any() else (dates[0] if dates else "-")
+    if "trade_date" in current_scored.columns and current_scored["trade_date"].notna().any():
+        cur_date = str(current_scored["trade_date"].dropna().max())[:10]
+    else:
+        cur_date = dates[0] if dates else "-"
     prev_candidates = [d for d in dates if d < cur_date]
     prev_date = prev_candidates[0] if prev_candidates else ""
 
