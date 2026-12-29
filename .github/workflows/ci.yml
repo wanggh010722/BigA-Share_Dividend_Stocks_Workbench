@@ -29,4 +29,4 @@ jobs:
       - name: Syntax check
         run: python -m compileall -q src server scripts tests
       - name: Run offline pytest suite
-        run: pytest -q
+        run: python -m pytest -q
