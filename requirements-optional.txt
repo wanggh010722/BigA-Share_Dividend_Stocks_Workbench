@@ -1,0 +1,2 @@
+# 可选依赖：若需官方交易所日历可安装 exchange-calendars
+exchange-calendars>=4.5.0

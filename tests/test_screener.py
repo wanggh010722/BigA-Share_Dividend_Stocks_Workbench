@@ -126,11 +126,12 @@ def test_fuyao_client_contract_and_limits() -> None:
     with pytest.raises(FuyaoDailyLimitError):
         client.get_data("/api/a-share/prices/snapshot", {"thscodes": "600519.SH"})
 
+    client2 = FuyaoClient(api_key="dummy-test-key", pause_seconds=0.0, max_retries=1)
     auth_resp = MagicMock(status_code=401)
     auth_resp.json.return_value = {"code": 2003, "message": "invalid key", "request_id": "r3", "data": None}
-    client.session.get = MagicMock(return_value=auth_resp)
+    client2.session.get = MagicMock(return_value=auth_resp)
     with pytest.raises(FuyaoAuthError):
-        client.get_data("/api/a-share/prices/snapshot", {"thscodes": "600519.SH"})
+        client2.get_data("/api/a-share/prices/snapshot", {"thscodes": "600519.SH"})
 
 
 def test_db_cache_backtest_metrics_and_simsun_excel(tmp_path: Path) -> None:

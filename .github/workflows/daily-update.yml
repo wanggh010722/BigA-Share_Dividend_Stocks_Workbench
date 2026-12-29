@@ -1,0 +1,72 @@
+name: Daily Dividend Update
+
+on:
+  schedule:
+    - cron: '30 10 * * 1-5' # 工作日北京时间 18:30 (UTC 10:30)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '更新模式'
+        required: true
+        default: 'index'
+        type: choice
+        options:
+          - index
+          - watchlist
+      force_run:
+        description: '跳过交易日检查强制执行'
+        required: false
+        default: false
+        type: boolean
+      notify:
+        description: '发送边缘异动告警'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dividend-daily-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Initialize DB schema
+        run: python scripts/init_db.py
+      - name: Run pipeline and optional alerts
+        env:
+          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          ALERT_QUIET_HOURS: ${{ vars.ALERT_QUIET_HOURS || '22:00-08:00' }}
+          ALERT_COOLDOWN_DAYS: ${{ vars.ALERT_COOLDOWN_DAYS || '7' }}
+        run: |
+          MODE="${{ github.event.inputs.mode || 'index' }}"
+          EXTRA=""
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event.inputs.force_run }}" != "true" ]; then
+            EXTRA="$EXTRA --only-trading-day"
+          fi
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event.inputs.notify }}" = "true" ]; then
+            EXTRA="$EXTRA --notify"
+          fi
+          python scripts/run_pipeline.py --mode "$MODE" --source auto $EXTRA
+      - name: Upload Excel report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dividend-excel-${{ github.run_id }}
+          path: data/processed/*.xlsx
+          if-no-files-found: ignore
+          retention-days: 30

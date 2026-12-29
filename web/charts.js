@@ -150,18 +150,22 @@
   function renderFiveDimBars(container, s) {
     if (!container || !s) return;
     const dims = [
-      ["股息利差 30%", s.score_yield || 0],
-      ["连红稳定 25%", s.score_stab || 0],
-      ["现金覆盖 20%", s.score_fcf || 0],
-      ["估值分位 15%", s.score_val || 0],
-      ["ROE质量 10%", s.score_roe || 0],
+      ["股息利差 30%", s.score_yield],
+      ["连红稳定 25%", s.score_stab],
+      ["现金覆盖 20%", s.score_fcf],
+      ["估值分位 15%", s.score_val],
+      ["ROE质量 10%", s.score_roe],
     ];
-    container.innerHTML = dims.map(([k, v]) => `
-      <div class="bar-row">
+    container.innerHTML = dims.map(([k, v]) => {
+      if (v == null || Number.isNaN(Number(v))) {
+        return `<div class="bar-row"><span style="color:#94a3b8">${k}</span><div class="bar-track bar-track-miss"></div><span class="num ta-r" style="color:#94a3b8">缺</span></div>`;
+      }
+      return `<div class="bar-row">
         <span style="color:#475569">${k}</span>
         <div class="bar-track"><div class="bar-fill" style="width:${Math.max(3, Math.min(100, Number(v)))}%"></div></div>
         <span class="num ta-r" style="font-weight:600;color:#1e293b">${Math.round(Number(v))}</span>
-      </div>`).join("");
+      </div>`;
+    }).join("");
   }
 
   window.DividendCharts = { renderDualAxisChart, renderGroupedBarChart, renderFiveDimBars };

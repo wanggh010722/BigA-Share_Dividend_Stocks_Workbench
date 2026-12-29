@@ -25,6 +25,7 @@ from src.dividend_metrics import (
     to_thscode,
 )
 from src.fuyao_client import FuyaoClient
+from src.trading_calendar import find_interior_gaps, is_cache_fresh, last_completed_trade_date
 
 logger = logging.getLogger(__name__)
 
@@ -138,8 +139,14 @@ def sync_price_history_batch(
     adjust: str = "none",
     as_of: Optional[date] = None,
 ) -> Dict[str, pd.DataFrame]:
-    """批量增量同步多股历史日 K 至本地 SQLite 缓存（每次 10 只）。"""
-    today = as_of or date.today()
+    """批量增量同步多股历史日 K 至本地 SQLite 缓存（每次 10 只）。
+
+    - 使用 A 股交易日历判断是否覆盖最新已完成交易日，避免法定长假误判过期；
+    - 仅拉取已收盘定稿日期，避免盘中未收盘价写入永久缓存；
+    - 检测序列内部交易日缺口，超过容忍阈值时触发补拉。
+    """
+    completed_dt = last_completed_trade_date()
+    today = min(as_of, completed_dt) if as_of is not None else completed_dt
     target_start = today - timedelta(days=int(years * 365.25))
     need_full: List[str] = []
     need_inc: List[Tuple[str, date]] = []
@@ -150,13 +157,18 @@ def sync_price_history_batch(
             need_full.append(code)
             continue
         try:
-            min_dt = datetime.strptime(str(cached["trade_date"].min())[:10], "%Y-%m-%d").date()
-            max_dt = datetime.strptime(str(cached["trade_date"].max())[:10], "%Y-%m-%d").date()
-            # 若缓存起点明显晚于目标起点（如从4年升级到5年），且非近几年次新股，则补拉全区间
-            if min_dt > target_start + timedelta(days=30) and len(cached) < int(years * 220):
+            dates_list = cached["trade_date"].astype(str).str[:10].tolist()
+            min_dt = datetime.strptime(min(dates_list), "%Y-%m-%d").date()
+            max_dt = datetime.strptime(max(dates_list), "%Y-%m-%d").date()
+            gaps = find_interior_gaps(dates_list, max_gap_dates=25)
+            # 若缓存起点明显晚于目标起点（如升级到5年）或存在明显连续内部缺口（>15个交易日），补拉全区间
+            if (min_dt > target_start + timedelta(days=30) and len(cached) < int(years * 220)) or len(gaps) > 15:
                 need_full.append(code)
-            elif (today - max_dt).days > 3:
+            elif not is_cache_fresh(max_dt) and max_dt < today:
                 need_inc.append((code, max_dt - timedelta(days=5)))
+            elif gaps:
+                earliest_gap = date.fromisoformat(gaps[0])
+                need_inc.append((code, max(target_start, earliest_gap - timedelta(days=2))))
         except ValueError:
             need_full.append(code)
 

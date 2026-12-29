@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -107,8 +108,71 @@ def save_local_api_key(api_key: str, target_path: Optional[Path] = None) -> Path
     return path
 
 
+class EndpointCooldown:
+    """按接口端点粒度的轻量熔断冷却器（避免异常接口或无权限接口拖垮整批拉取）。"""
+
+    def __init__(self, fail_threshold: int = 3, error_cooldown: float = 120.0, perm_cooldown: float = 21600.0) -> None:
+        self.fail_threshold = fail_threshold
+        self.error_cooldown = error_cooldown
+        self.perm_cooldown = perm_cooldown
+        self._lock = threading.Lock()
+        self._fails: Dict[str, int] = {}
+        self._until: Dict[str, Tuple[float, str]] = {}
+        self._auth_until: Tuple[float, str] = (0.0, "")
+        self._stats: Dict[str, Dict[str, int]] = {}
+
+    def check(self, endpoint: str) -> Optional[str]:
+        now = time.monotonic()
+        with self._lock:
+            if now < self._auth_until[0]:
+                return f"鉴权冷却中({self._auth_until[1]})"
+            entry = self._until.get(endpoint)
+            if entry and now < entry[0]:
+                return f"端点冷却中({entry[1]})"
+            if entry and now >= entry[0]:
+                self._until.pop(endpoint, None)
+        return None
+
+    def record_ok(self, endpoint: str) -> None:
+        with self._lock:
+            self._fails[endpoint] = 0
+            self._until.pop(endpoint, None)
+            st = self._stats.setdefault(endpoint, {"ok": 0, "fail": 0})
+            st["ok"] += 1
+
+    def record_fail(self, endpoint: str, reason: str, kind: str = "error") -> None:
+        now = time.monotonic()
+        with self._lock:
+            st = self._stats.setdefault(endpoint, {"ok": 0, "fail": 0})
+            st["fail"] += 1
+            if kind == "auth":
+                self._auth_until = (now + 300.0, reason[:60])
+                return
+            if kind == "permission":
+                self._until[endpoint] = (now + self.perm_cooldown, reason[:60])
+                return
+            if kind == "daily_limit":
+                self._auth_until = (now + 3600.0, "daily_limited")
+                return
+            if kind == "error":
+                cnt = self._fails.get(endpoint, 0) + 1
+                self._fails[endpoint] = cnt
+                if cnt >= self.fail_threshold:
+                    self._until[endpoint] = (now + self.error_cooldown, reason[:60])
+
+    def snapshot(self) -> Dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            cooling = {ep: {"reason": r, "remain_sec": round(u - now, 1)} for ep, (u, r) in self._until.items() if now < u}
+            return {
+                "auth_cooling": now < self._auth_until[0],
+                "cooling_endpoints": cooling,
+                "stats": {k: dict(v) for k, v in self._stats.items()},
+            }
+
+
 class FuyaoClient:
-    """同花顺扶摇 REST API 同步客户端。"""
+    """同花顺扶摇 REST API 同步客户端（含端点级冷却熔断与脱敏健康快照）。"""
 
     def __init__(
         self,
@@ -130,11 +194,22 @@ class FuyaoClient:
         self.timeout = timeout
         self.pause_seconds = pause_seconds
         self.max_retries = max_retries
+        self.cooldown = EndpointCooldown()
         self.session = requests.Session()
         self.session.headers.update({"X-api-key": self.api_key, "Accept": "application/json"})
 
+    def health_snapshot(self) -> Dict[str, Any]:
+        return self.cooldown.snapshot()
+
     def get_data(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """发送 GET 请求并解包标准信封，返回 data 字典。"""
+        cool_msg = self.cooldown.check(endpoint)
+        if cool_msg:
+            if "daily_limited" in cool_msg:
+                raise FuyaoDailyLimitError(f"扶摇接口 {endpoint} 跳过请求: {cool_msg}", code=4001)
+            if "鉴权冷却" in cool_msg:
+                raise FuyaoAuthError(f"扶摇接口 {endpoint} 跳过请求: {cool_msg}", code=2001)
+            raise FuyaoAPIError(f"扶摇接口 {endpoint} 跳过请求: {cool_msg}")
         url = f"{self.base_url}{endpoint}"
         last_err: Optional[Exception] = None
         for attempt in range(1, self.max_retries + 1):
@@ -153,6 +228,7 @@ class FuyaoClient:
                     last_err = exc
                     time.sleep(0.5 * attempt)
                     continue
+                self.cooldown.record_fail(endpoint, f"HTTP_{resp.status_code}", kind="error")
                 raise FuyaoAPIError(f"扶摇接口返回非 JSON 内容: HTTP {resp.status_code}") from exc
 
             code = payload.get("code")
@@ -160,12 +236,14 @@ class FuyaoClient:
             req_id = str(payload.get("request_id", ""))
 
             if resp.status_code == 200 and code == 0:
+                self.cooldown.record_ok(endpoint)
                 if self.pause_seconds > 0:
                     time.sleep(self.pause_seconds)
                 return payload.get("data") or {}
 
             if resp.status_code == 429 or code == 4001:
                 if "daily_limited" in msg.lower():
+                    self.cooldown.record_fail(endpoint, "daily_limited", kind="daily_limit")
                     raise FuyaoDailyLimitError(
                         f"扶摇 API 今日额度已达上限（request_id={req_id}）", code=4001, request_id=req_id
                     )
@@ -174,8 +252,12 @@ class FuyaoClient:
                 time.sleep(1.0 * (2 ** (attempt - 1)))
                 continue
 
-            if code in (2001, 2003, 2004):
-                raise FuyaoAuthError(f"扶摇 API 鉴权/权限失败(code={code}): {msg}", code=code, request_id=req_id)
+            if code == 2001:
+                self.cooldown.record_fail(endpoint, f"code={code}", kind="auth")
+                raise FuyaoAuthError(f"扶摇 API 鉴权失败(code={code}): {msg}", code=code, request_id=req_id)
+            if code in (2003, 2004):
+                self.cooldown.record_fail(endpoint, f"code={code}", kind="permission")
+                raise FuyaoAuthError(f"扶摇 API 权限不足(code={code}): {msg}", code=code, request_id=req_id)
             if code in (1001, 1002, 1003, 1004, 3001, 3004):
                 raise FuyaoAPIError(f"扶摇 API 参数或标的错误(code={code}): {msg}", code=code, request_id=req_id)
 
@@ -183,8 +265,10 @@ class FuyaoClient:
             if attempt < self.max_retries:
                 time.sleep(0.6 * (2 ** (attempt - 1)))
                 continue
+            self.cooldown.record_fail(endpoint, f"HTTP_{resp.status_code}_code_{code}", kind="error")
             raise last_err
 
+        self.cooldown.record_fail(endpoint, "retry_exhausted", kind="error")
         raise FuyaoAPIError(f"扶摇接口 {endpoint} 重试 {self.max_retries} 次后失败: {last_err}")
 
     def test_connection(self, thscode: str = "600519.SH") -> Dict[str, Any]:

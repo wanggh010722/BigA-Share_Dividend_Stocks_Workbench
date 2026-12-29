@@ -13,10 +13,12 @@
     if (s.includes("观察")) return '<span class="sig-pill sig-watch">观察区</span>';
     return '<span class="sig-pill sig-wait">等待回调</span>';
   }
-  function scorePill(v) {
-    const n = Number(v || 0);
+  function scorePill(v, coverage) {
+    if (v == null || Number.isNaN(Number(v))) return '<span class="score-pill num sc-lo">缺</span>';
+    const n = Number(v);
     const cls = n >= 70 ? "sc-hi" : n >= 55 ? "sc-mid" : "sc-lo";
-    return `<span class="score-pill num ${cls}">${n.toFixed(1)}</span>`;
+    const cov = coverage && coverage !== "5/5" ? `<span class="cov-tag" title="有效评分维度">${esc(coverage)}</span>` : "";
+    return `<span class="score-pill num ${cls}">${n.toFixed(1)}</span>${cov}`;
   }
   function badges(r) {
     const t = String(r.tier || "").split("-")[0];
@@ -26,6 +28,7 @@
     if (r.in_csi_div) h += '<span class="tag-mini t-csi" title="中证红利000922">红</span>';
     if (r.in_low_vol) h += '<span class="tag-mini t-lv" title="红利低波H30269">波</span>';
     if (String(r.div_freq_shift || "").includes("新增中期")) h += '<span class="tag-mini t-mid" title="当年新增中期分红">中</span>';
+    if (Array.isArray(r.change_tags) && r.change_tags.length) h += `<span class="tag-mini t-chg" title="相对上期异动">${esc(r.change_tags[0])}</span>`;
     return h;
   }
 
@@ -153,8 +156,9 @@
       </div>
       <div class="two-col">
         <div class="card">
-          <div class="chart-title"><span>五维综合打分拆解（总分 ${fmt(s.score, "", 1)}，扣分 ${fmt(s.red_flag_penalty, "", 1)}）</span></div>
+          <div class="chart-title"><span>五维综合打分拆解（总分 ${fmt(s.score, "", 1)}，有效 ${esc(s.score_coverage || "5/5")}，扣分 ${fmt(s.red_flag_penalty, "", 1)}）</span></div>
           <div id="dtDimBars"></div>
+          ${s.score_missing_dims && s.score_missing_dims !== "-" ? `<div style="font-size:11px;color:#a34e10;margin-top:6px;">缺失维度：${esc(s.score_missing_dims)}（已按有效权重重归一化，不以50分填充）</div>` : ""}
         </div>
         <div class="card table-card">
           <div class="table-head-bar"><span class="table-title">历史现金分红明细（共 ${(detail.dividends || []).length} 条）</span></div>
@@ -170,6 +174,11 @@
             </table>
           </div>
         </div>
+      </div>
+      ${window.DividendV4Pages ? window.DividendV4Pages.renderRuleChecksCard(s.filter_checks) : ""}
+      <div class="two-col">
+        ${window.DividendV4Pages ? window.DividendV4Pages.renderAnnouncementBox(detail.announcements, s.code) : ""}
+        ${window.DividendV4Pages ? window.DividendV4Pages.renderTimelineCard(detail.timeline) : ""}
       </div>`}`;
 
     root.querySelector("#dtBackBtn").onclick = () => helpers.goPage("pool");
@@ -178,6 +187,22 @@
       window.DividendCharts.renderDualAxisChart(root.querySelector("#dtDualChart"), detail.price_series, { width: 520, height: 220 });
       window.DividendCharts.renderGroupedBarChart(root.querySelector("#dtBarChart"), detail.annual, isFin, { width: 520, height: 220 });
       window.DividendCharts.renderFiveDimBars(root.querySelector("#dtDimBars"), s);
+      const btnNotice = root.querySelector("#btnCheckNotice");
+      if (btnNotice) {
+        btnNotice.onclick = async () => {
+          btnNotice.disabled = true;
+          btnNotice.textContent = "检索公告中…";
+          try {
+            const r = await fetch(`/api/stock/${s.code}/announcements`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ days: 90 }) });
+            const j = await r.json();
+            detail.announcements = j;
+            renderDetail(root, state, detail, helpers);
+          } catch (err) {
+            btnNotice.disabled = false;
+            btnNotice.textContent = "重试检查公告";
+          }
+        };
+      }
     }
   }
 
@@ -215,10 +240,25 @@
           </div>
         </div>
       </div>
+      ${window.DividendV4Pages ? window.DividendV4Pages.renderDataOverviewSection(state.dataOverview) : ""}
       <div class="card">
         <div class="table-title" style="margin-bottom:8px;">最近更新任务日志</div>
         <div class="log-box">${esc(rs.log_tail || "暂无本次会话运行日志；点击上方按钮即可触发后台更新。")}</div>
       </div>`;
+
+    const btnDry = root.querySelector("#dmAlertDryRun");
+    if (btnDry) {
+      btnDry.onclick = async () => {
+        const msg = root.querySelector("#dmAlertMsg");
+        const pre = root.querySelector("#dmAlertPreview");
+        msg.textContent = "生成预览中…";
+        const r = await fetch("/api/alerts/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const j = await r.json();
+        msg.textContent = `状态：${j.status}（待推送 ${j.pending_count || 0} 条，冷却跳过 ${j.skipped_cooldown || 0} 条）`;
+        pre.classList.remove("hidden");
+        pre.textContent = j.preview || "当前无待推送的新增边际异动。";
+      };
+    }
 
     root.querySelector("#fyTestBtn").onclick = async () => {
       const msg = root.querySelector("#fyTestMsg");

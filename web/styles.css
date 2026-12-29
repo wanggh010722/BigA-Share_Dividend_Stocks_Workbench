@@ -213,3 +213,18 @@ table.data-table tbody tr.selected td { background: var(--soft-blue); }
   .top-meta { display: none; }
   .info-kv { grid-template-columns: 1fr; }
 }
+
+/* V4 三态核查、异动标签、评分覆盖与公告排雷 */
+.bar-track-miss { background: repeating-linear-gradient(45deg, #f1f5f9, #f1f5f9 4px, #e2e8f0 4px, #e2e8f0 8px); }
+.t-chg { background: #fff7ed; border-color: #fdba74; color: #c2410c; }
+.cov-tag { font-size: 10px; color: #a34e10; background: #fef5eb; border: 1px solid #f0ceaa; border-radius: 3px; padding: 0 3px; margin-left: 3px; }
+.st-pass { background: var(--ok-bg); color: var(--ok-tx); border: 1px solid var(--ok-bd); padding: 1px 6px; border-radius: 3px; font-size: 11px; }
+.st-fail { background: var(--warn-bg); color: var(--warn-tx); border: 1px solid var(--warn-bd); padding: 1px 6px; border-radius: 3px; font-size: 11px; }
+.st-miss { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; padding: 1px 6px; border-radius: 3px; font-size: 11px; }
+.notice-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; margin-top: 8px; }
+.notice-item { border: 1px solid #ede6e4; border-radius: 4px; padding: 6px 8px; font-size: 12px; line-height: 1.5; }
+.notice-item.risk { border-left: 3px solid #c2410c; background: #fffaf5; }
+.notice-item.pos { border-left: 3px solid #166534; background: #f5fbf7; }
+.notice-meta { font-size: 11px; color: #6b5e5d; margin-top: 2px; }
+.ov-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) { .ov-grid { grid-template-columns: 1fr; } }

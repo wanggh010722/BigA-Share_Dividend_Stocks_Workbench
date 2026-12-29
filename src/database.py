@@ -185,6 +185,76 @@ CREATE TABLE IF NOT EXISTS stock_industry_map (
     index_thscode TEXT,
     updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    trace_id TEXT PRIMARY KEY,
+    mode TEXT,
+    source_note TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    status TEXT,
+    total_codes INTEGER,
+    updated_div_codes INTEGER,
+    stale_div_codes INTEGER,
+    stale_codes_json TEXT,
+    errors_json TEXT,
+    duration_sec REAL,
+    summary_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS signal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL,
+    name TEXT,
+    event_date TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    rule_version TEXT NOT NULL,
+    price REAL,
+    px_fwd REAL,
+    dy_fy_pct REAL,
+    dy_pct_rank_5y REAL,
+    px_pct_rank_5y REAL,
+    score REAL,
+    score_quality TEXT,
+    red_flags TEXT,
+    details TEXT,
+    created_at TEXT,
+    UNIQUE(code, event_date, event_type, rule_version)
+);
+
+CREATE TABLE IF NOT EXISTS signal_outcomes (
+    event_id INTEGER NOT NULL,
+    horizon_days INTEGER NOT NULL,
+    eval_status TEXT NOT NULL,
+    unable_reason TEXT,
+    eval_date TEXT,
+    total_return_pct REAL,
+    mae_pct REAL,
+    next_fy_dps_change_pct REAL,
+    evaluated_at TEXT,
+    PRIMARY KEY (event_id, horizon_days)
+);
+
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+    dedup_key TEXT PRIMARY KEY,
+    code TEXT,
+    event_type TEXT,
+    channel TEXT,
+    sent_at TEXT,
+    cooldown_until TEXT,
+    status TEXT,
+    summary TEXT
+);
+
+CREATE TABLE IF NOT EXISTS announcement_checks (
+    code TEXT PRIMARY KEY,
+    checked_date TEXT,
+    source TEXT,
+    status TEXT,
+    items_json TEXT,
+    summary_text TEXT,
+    checked_at TEXT
+);
 """
 
 BASE_SNAPSHOT_COLS = [
@@ -204,10 +274,14 @@ class DividendDB:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
 
     def init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(SCHEMA_SQL)
             existing = {r[1] for r in conn.execute("PRAGMA table_info(market_snapshots)").fetchall()}
             for col, col_type in SNAPSHOT_EXTRA_COLS.items():
@@ -291,7 +365,10 @@ class DividendDB:
             conn.executemany(sql, rows)
         return len(rows)
 
-    def save_dividend_history(self, df: pd.DataFrame, replace_codes: Optional[List[str]] = None) -> int:
+    def save_dividend_history(
+        self, df: pd.DataFrame, replace_codes: Optional[List[str]] = None
+    ) -> int:
+        """写入分红历史并实施 last-good 保护：仅替换本次确实返回了有效记录的代码，抓取失败代码保留旧数据。"""
         if df.empty:
             return 0
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -317,12 +394,51 @@ class DividendDB:
             )
             for _, r in df.iterrows()
         ]
+        present_codes = {r[0] for r in rows}
         with self._connect() as conn:
             if replace_codes:
-                q = ",".join(["?"] * len(replace_codes))
-                conn.execute(f"DELETE FROM dividend_history WHERE code IN ({q})", [str(c).zfill(6) for c in replace_codes])
+                safe_replace = sorted({str(c).zfill(6) for c in replace_codes} & present_codes)
+                if safe_replace:
+                    q = ",".join(["?"] * len(safe_replace))
+                    conn.execute(f"DELETE FROM dividend_history WHERE code IN ({q})", safe_replace)
             conn.executemany(sql, rows)
         return len(rows)
+
+    def read_snapshot_dates(self, limit: int = 30) -> List[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT snapshot_date FROM market_snapshots ORDER BY snapshot_date DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def read_snapshots_by_date(self, snapshot_date: str) -> pd.DataFrame:
+        with self._connect() as conn:
+            return pd.read_sql_query(
+                "SELECT * FROM market_snapshots WHERE snapshot_date = ?", conn, params=(str(snapshot_date),)
+            )
+
+    def read_stock_snapshot_history(self, code: str, limit: int = 60) -> pd.DataFrame:
+        with self._connect() as conn:
+            return pd.read_sql_query(
+                "SELECT * FROM market_snapshots WHERE code = ? ORDER BY snapshot_date DESC LIMIT ?",
+                conn, params=(str(code).zfill(6), int(limit)),
+            )
+
+    def table_row_counts(self) -> Dict[str, int]:
+        tables = (
+            "watchlist", "market_snapshots", "dividend_history", "financial_annual_cache",
+            "price_history_cache", "index_membership", "pipeline_runs", "signal_events",
+            "signal_outcomes", "alert_deliveries", "announcement_checks",
+        )
+        out: Dict[str, int] = {}
+        with self._connect() as conn:
+            for t in tables:
+                try:
+                    out[t] = int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                except sqlite3.Error:
+                    out[t] = -1
+        return out
 
     def read_watchlist(self) -> pd.DataFrame:
         with self._connect() as conn:

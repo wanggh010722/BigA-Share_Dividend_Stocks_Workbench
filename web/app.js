@@ -45,9 +45,12 @@
     maxPxRank5y: 100,
     noFlag: false,
     onlyHf: false,
+    onlyChanged: false,
     onlyCsi: false,
     onlyLv: false,
     bothIdx: false,
+    dataOverview: null,
+    outcomesData: null,
     sortKey: "score",
     sortDir: "desc",
     pageNum: 1,
@@ -86,6 +89,7 @@
       if (state.maxPxRank5y < 100 && (r.px_pct_rank_5y == null || r.px_pct_rank_5y > state.maxPxRank5y)) return false;
       if (state.noFlag && (r.red_flag_count || 0) > 0) return false;
       if (state.onlyHf && !r.hard_filter_pass) return false;
+      if (state.onlyChanged && !r.is_changed) return false;
       if (state.onlyCsi && !r.in_csi_div) return false;
       if (state.onlyLv && !r.in_low_vol) return false;
       if (state.bothIdx && !(r.in_csi_div && r.in_low_vol)) return false;
@@ -105,7 +109,7 @@
   }
 
   function updateChrome() {
-    const titles = { pool: "核心红利池", detail: "个股深度透视", warnings: "排雷预警中心", data: "数据维护" };
+    const titles = { pool: "核心红利池", detail: "个股深度透视", warnings: "排雷预警中心", signals: "信号与后验", data: "数据维护" };
     document.getElementById("pagePill").textContent = titles[state.page] || "核心红利池";
     document.querySelectorAll("#mainNav .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === state.page));
     document.getElementById("navPoolBadge").textContent = state.watchlist.length;
@@ -149,6 +153,7 @@
           <label class="chk-label"><input type="checkbox" id="chkBothIdx" ${state.bothIdx ? "checked" : ""}/>双指数重合</label>
           <label class="chk-label"><input type="checkbox" id="chkNoFlag" ${state.noFlag ? "checked" : ""}/>仅无红旗</label>
           <label class="chk-label"><input type="checkbox" id="chkOnlyHf" ${state.onlyHf ? "checked" : ""}/>过硬筛选</label>
+          <label class="chk-label"><input type="checkbox" id="chkOnlyChanged" ${state.onlyChanged ? "checked" : ""}/>仅近期异动</label>
         </div>
         <div class="filter-row">
           <select id="selSector" class="ctrl-select"><option value="ALL">赛道：全部</option>${sectors.map((s) => `<option value="${esc(s)}" ${state.sector === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
@@ -180,6 +185,7 @@
         ${state.savedViews.length ? `<div class="saved-chips"><span class="group-label">常用视图：</span>${state.savedViews.map((v) => `<span class="chip-blue" data-apply-view="${v.id}">${esc(v.name)} <button data-del-view="${v.id}" title="删除">×</button></span>`).join("")}</div>` : ""}
       </div>
 
+      ${state.meta.has_diff_baseline ? `<div class="summary-bar"><span>相对上一快照（${esc(state.meta.prev_snapshot_date)}）：触发 <strong>${state.meta.edge_event_count || 0}</strong> 条边际异动（新进击球区 / 红旗变动 / 分位突破）</span></div>` : ""}
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">当前筛选标的</div><div class="kpi-val num">${rows.length} <span style="font-size:13px;font-weight:400;color:#64748b">只</span></div><div class="kpi-sub">含精选 ${state.meta.core_count || 60} + 双指数动态纳入 ${state.meta.added_from_index || 0}</div></div>
         <div class="kpi-card"><div class="kpi-label">击球区标的</div><div class="kpi-val accent num">${hitCnt} <span style="font-size:13px;font-weight:400;color:#64748b">只</span></div><div class="kpi-sub">占比 ${rows.length ? (hitCnt / rows.length * 100).toFixed(1) : "0.0"}% · 双指数重合 ${state.meta.both_idx_count || 0} 只</div></div>
@@ -217,7 +223,7 @@
                   <td class="ta-r num" style="font-weight:600">${fmt(r.dy_fy_pct, "%")}</td>
                   <td class="ta-r num">${fmt(r.official_roe_pct ?? r.roe_pct, "%")}</td>
                   ${activeExtras.map(([k, , suf, dec]) => `<td class="ta-r num">${k === "consecutive_div_years" ? (r[k] ?? "-") : fmt(r[k], suf, dec)}</td>`).join("")}
-                  <td class="ta-c">${scorePill(r.score)}</td>
+                  <td class="ta-c">${scorePill(r.score, r.score_coverage)}</td>
                   <td class="ta-c">${sigHtml(r.action_signal)}</td>
                 </tr>`).join("") : '<tr><td colspan="20" class="ta-c" style="padding:36px;color:#94a3b8;">没有符合当前条件的标的，请放宽筛选或点击重置。</td></tr>'}
               </tbody>
@@ -301,13 +307,14 @@
     root.querySelector("#chkBothIdx").onchange = (e) => { state.bothIdx = e.target.checked; state.pageNum = 1; render(); };
     root.querySelector("#chkNoFlag").onchange = (e) => { state.noFlag = e.target.checked; state.pageNum = 1; render(); };
     root.querySelector("#chkOnlyHf").onchange = (e) => { state.onlyHf = e.target.checked; state.pageNum = 1; render(); };
+    root.querySelector("#chkOnlyChanged").onchange = (e) => { state.onlyChanged = e.target.checked; state.pageNum = 1; render(); };
     root.querySelector("#selSector").onchange = (e) => { state.sector = e.target.value; state.pageNum = 1; render(); };
     root.querySelector("#selMinDy").onchange = (e) => { state.minDy = parseFloat(e.target.value); state.pageNum = 1; render(); };
     root.querySelector("#selMinDyRk").onchange = (e) => { state.minDyRank5y = parseFloat(e.target.value); state.pageNum = 1; render(); };
     root.querySelector("#selMaxPxRk").onchange = (e) => { state.maxPxRank5y = parseFloat(e.target.value); state.pageNum = 1; render(); };
     root.querySelector("#selMinScore").onchange = (e) => { state.minScore = parseFloat(e.target.value); state.pageNum = 1; render(); };
     root.querySelector("#btnReset").onclick = () => {
-      Object.assign(state, { tier: "ALL", sig: "ALL", sector: "ALL", minDy: 0, minScore: 0, minDyRank5y: 0, maxPxRank5y: 100, noFlag: false, onlyHf: false, onlyCsi: false, onlyLv: false, bothIdx: false, search: "", pageNum: 1 });
+      Object.assign(state, { tier: "ALL", sig: "ALL", sector: "ALL", minDy: 0, minScore: 0, minDyRank5y: 0, maxPxRank5y: 100, noFlag: false, onlyHf: false, onlyChanged: false, onlyCsi: false, onlyLv: false, bothIdx: false, search: "", pageNum: 1 });
       document.getElementById("globalSearchInput").value = "";
       render();
     };
@@ -399,13 +406,30 @@
 
   const helpers = { sortRows, rerender: render, openDetail, goPage: (p) => { state.page = p; render(); }, triggerRefresh };
 
+  async function loadSignalsOutcomes() {
+    const r = await fetch("/api/signals/outcomes");
+    state.outcomesData = await r.json();
+    if (state.page === "signals") render();
+  }
+
+  async function loadDataOverview() {
+    const r = await fetch("/api/data/overview");
+    state.dataOverview = await r.json();
+    if (state.page === "data") render();
+  }
+
   function render() {
     updateChrome();
     const root = document.getElementById("workspace");
     if (state.page === "pool") renderPool(root);
     else if (state.page === "warnings") renderWarnings(root, state, helpers);
-    else if (state.page === "data") renderDataPage(root, state, helpers);
-    else if (state.page === "detail") {
+    else if (state.page === "signals") {
+      if (window.DividendV4Pages) window.DividendV4Pages.renderSignalsPage(root, state, helpers);
+      if (!state.outcomesData) loadSignalsOutcomes();
+    } else if (state.page === "data") {
+      renderDataPage(root, state, helpers);
+      if (!state.dataOverview) loadDataOverview();
+    } else if (state.page === "detail") {
       const code = state.selectedCode || (state.watchlist[0] && state.watchlist[0].code);
       renderDetail(root, state, state.detailCache[code] || null, helpers);
       if (code && !state.detailCache[code]) openDetail(code);
@@ -428,6 +452,8 @@
       b.onclick = () => {
         state.page = b.dataset.page;
         state.colMenuOpen = false;
+        if (state.page === "signals") state.outcomesData = null;
+        if (state.page === "data") state.dataOverview = null;
         render();
         if (state.page === "detail" && state.selectedCode) openDetail(state.selectedCode);
       };

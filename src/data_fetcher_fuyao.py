@@ -67,6 +67,7 @@ class FuyaoDividendFetcher:
     def __init__(self, client: Optional[FuyaoClient] = None, db: Optional[DividendDB] = None) -> None:
         self.client = client or FuyaoClient()
         self.db = db
+        self.last_run_stats: Dict[str, Any] = {}
 
     def fetch_all_a_spot(self) -> pd.DataFrame:
         tickers = self.client.fetch_tickers_list(asset_type="a-share", page_size=2000)
@@ -168,6 +169,10 @@ class FuyaoDividendFetcher:
         all_divs: List[pd.DataFrame] = []
         annual_cache_rows: List[Dict[str, Any]] = []
         rows: List[Dict[str, Any]] = []
+        stale_div_codes: List[str] = []
+        fallback_div_codes: List[str] = []
+        fetch_errors: List[str] = []
+        updated_div_codes: List[str] = []
 
         for code, thsc in zip(codes, thscodes):
             px_it, val_it, meta = px_map.get(code, {}), val_map.get(code, {}), meta_map.get(code, {})
@@ -178,16 +183,27 @@ class FuyaoDividendFetcher:
             sector = (sector_map or {}).get(code, "")
             is_fin = any(k in sector for k in FIN_KEYWORDS) or any(k in str(name) for k in FIN_KEYWORDS)
 
-            # 双轨分红：优先同花顺真实归属期明细，缺失回退扶摇除权事件
+            # 双轨分红：优先同花顺真实归属期明细，缺失回退扶摇除权事件，再失败则保留本地 last-good 缓存
             hist_df, has_true_yr = fetch_ths_dividend_records(code)
             if not has_true_yr:
                 try:
                     hist_df = self.fetch_fuyao_adj_events(code)
+                    if not hist_df.empty:
+                        fallback_div_codes.append(code)
                 except Exception as exc:
+                    msg = f"除权分红失败({code}): {type(exc).__name__}"
                     logger.warning("扶摇获取 %s 除权分红失败: %s", thsc, exc)
+                    fetch_errors.append(msg)
                     hist_df = pd.DataFrame()
             if not hist_df.empty:
                 all_divs.append(hist_df)
+                updated_div_codes.append(code)
+            elif self.db is not None:
+                cached_div = self.db.read_dividend_history(code)
+                if not cached_div.empty:
+                    hist_df = cached_div
+                    has_true_yr = True
+                    stale_div_codes.append(code)
             dm = compute_dual_track_dividends(hist_df, price, as_of=today, has_true_report_year=has_true_yr)
 
             # 三大报表整理与缓存
@@ -337,5 +353,13 @@ class FuyaoDividendFetcher:
 
         if self.db and annual_cache_rows:
             upsert_financial_annual(self.db, annual_cache_rows)
+        self.last_run_stats = {
+            "total_codes": len(codes),
+            "updated_div_codes": len(updated_div_codes),
+            "fallback_div_codes": fallback_div_codes,
+            "stale_div_codes": stale_div_codes,
+            "errors": fetch_errors[:30],
+            "endpoint_health": self.client.health_snapshot(),
+        }
         div_all = pd.concat(all_divs, ignore_index=True) if all_divs else pd.DataFrame()
         return pd.DataFrame(rows), div_all
