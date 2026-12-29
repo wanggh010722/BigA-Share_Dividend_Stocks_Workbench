@@ -228,3 +228,14 @@ table.data-table tbody tr.selected td { background: var(--soft-blue); }
 .notice-meta { font-size: 11px; color: #6b5e5d; margin-top: 2px; }
 .ov-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (max-width: 900px) { .ov-grid { grid-template-columns: 1fr; } }
+
+/* V5 资深研究员深度透视与 K 线样式 */
+.pro-three-col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.pro-box.ok { border-top: 3px solid #166534; }
+.pro-box.risk { border-top: 3px solid #b43c1a; }
+.pro-ul { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.65; color: #334155; }
+.pro-ul li { margin-bottom: 3px; }
+.note-ta { width: 100%; min-height: 76px; margin-top: 4px; border: 1px solid var(--border-strong); border-radius: 4px; padding: 7px 9px; font-size: 12px; font-family: inherit; resize: vertical; outline: none; }
+.note-ta:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(143,38,51,0.12); }
+.kline-hud { background: #faf8f7; border: 1px solid #ede6e4; border-radius: 4px; padding: 5px 9px; }
+@media (max-width: 1120px) { .pro-three-col { grid-template-columns: 1fr; } }

@@ -1,4 +1,4 @@
-"""SQLite 历史缓存与指数成分读写助手（避免重复消耗扶摇 API 配额）。"""
+"""SQLite 历史缓存与指数成分读写助手（支持完整三表科目与 OHLCV 日 K 缓存）。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -8,42 +8,32 @@ import pandas as pd
 
 from src.database import DividendDB
 
+ANNUAL_FIELDS = (
+    "operating_income", "operating_costs", "operating_profit",
+    "sales_fee", "manage_fee", "rd_fee", "interest_expense",
+    "parent_net_profit", "basic_eps", "ocf", "capex", "fcf",
+    "invest_cf", "finance_cf", "div_interest_cash",
+    "cash_on_hand", "accounts_receivable", "current_assets",
+    "assets_total", "total_debt", "holder_equity",
+    "official_wroe", "official_deduct_wroe", "official_debt_ratio",
+)
+
 
 def upsert_financial_annual(db: DividendDB, rows: List[Dict]) -> int:
     if not rows:
         return 0
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    sql = """
-    INSERT INTO financial_annual_cache (
-        code, fiscal_year, operating_income, parent_net_profit, basic_eps,
-        ocf, capex, fcf, cash_on_hand, assets_total, total_debt, holder_equity,
-        official_wroe, official_deduct_wroe, official_debt_ratio, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(code, fiscal_year) DO UPDATE SET
-        operating_income=COALESCE(excluded.operating_income, financial_annual_cache.operating_income),
-        parent_net_profit=COALESCE(excluded.parent_net_profit, financial_annual_cache.parent_net_profit),
-        basic_eps=COALESCE(excluded.basic_eps, financial_annual_cache.basic_eps),
-        ocf=COALESCE(excluded.ocf, financial_annual_cache.ocf),
-        capex=COALESCE(excluded.capex, financial_annual_cache.capex),
-        fcf=COALESCE(excluded.fcf, financial_annual_cache.fcf),
-        cash_on_hand=COALESCE(excluded.cash_on_hand, financial_annual_cache.cash_on_hand),
-        assets_total=COALESCE(excluded.assets_total, financial_annual_cache.assets_total),
-        total_debt=COALESCE(excluded.total_debt, financial_annual_cache.total_debt),
-        holder_equity=COALESCE(excluded.holder_equity, financial_annual_cache.holder_equity),
-        official_wroe=COALESCE(excluded.official_wroe, financial_annual_cache.official_wroe),
-        official_deduct_wroe=COALESCE(excluded.official_deduct_wroe, financial_annual_cache.official_deduct_wroe),
-        official_debt_ratio=COALESCE(excluded.official_debt_ratio, financial_annual_cache.official_debt_ratio),
-        updated_at=excluded.updated_at
-    """
+    cols = ["code", "fiscal_year", *ANNUAL_FIELDS, "updated_at"]
+    placeholders = ", ".join(["?"] * len(cols))
+    updates = ", ".join(
+        f"{c}=COALESCE(excluded.{c}, financial_annual_cache.{c})" for c in ANNUAL_FIELDS
+    ) + ", updated_at=excluded.updated_at"
+    sql = (
+        f"INSERT INTO financial_annual_cache ({', '.join(cols)}) VALUES ({placeholders}) "
+        f"ON CONFLICT(code, fiscal_year) DO UPDATE SET {updates}"
+    )
     vals = [
-        (
-            str(r["code"]).zfill(6), int(r["fiscal_year"]),
-            r.get("operating_income"), r.get("parent_net_profit"), r.get("basic_eps"),
-            r.get("ocf"), r.get("capex"), r.get("fcf"), r.get("cash_on_hand"),
-            r.get("assets_total"), r.get("total_debt"), r.get("holder_equity"),
-            r.get("official_wroe"), r.get("official_deduct_wroe"), r.get("official_debt_ratio"),
-            now,
-        )
+        (str(r["code"]).zfill(6), int(r["fiscal_year"]), *[r.get(c) for c in ANNUAL_FIELDS], now)
         for r in rows
     ]
     with db._connect() as conn:
@@ -80,14 +70,44 @@ def get_cached_indicator_map(db: DividendDB, codes: Iterable[str]) -> Dict[tuple
 
 
 def upsert_price_history(db: DividendDB, rows: List[Dict], adjust: str = "forward") -> int:
+    """写入日 K（支持完整 OHLCV，若仅提供 close_price 亦兼容，保留已有非空 OHLCV）。"""
     if not rows:
         return 0
     sql = """
-    INSERT INTO price_history_cache (code, trade_date, close_price, adjust)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(code, trade_date, adjust) DO UPDATE SET close_price=excluded.close_price
+    INSERT INTO price_history_cache (
+        code, trade_date, close_price, adjust, open_price, high_price, low_price, volume, amount
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(code, trade_date, adjust) DO UPDATE SET
+        close_price=excluded.close_price,
+        open_price=COALESCE(excluded.open_price, price_history_cache.open_price),
+        high_price=COALESCE(excluded.high_price, price_history_cache.high_price),
+        low_price=COALESCE(excluded.low_price, price_history_cache.low_price),
+        volume=COALESCE(excluded.volume, price_history_cache.volume),
+        amount=COALESCE(excluded.amount, price_history_cache.amount)
     """
-    vals = [(str(r["code"]).zfill(6), str(r["trade_date"])[:10], float(r["close_price"]), adjust) for r in rows]
+    def _num(v):
+        if v is None:
+            return None
+        try:
+            f = float(v)
+            return None if pd.isna(f) else f
+        except (TypeError, ValueError):
+            return None
+
+    vals = [
+        (
+            str(r["code"]).zfill(6),
+            str(r["trade_date"])[:10],
+            float(r["close_price"]),
+            adjust,
+            _num(r.get("open_price")),
+            _num(r.get("high_price")),
+            _num(r.get("low_price")),
+            _num(r.get("volume")),
+            _num(r.get("amount")),
+        )
+        for r in rows
+    ]
     with db._connect() as conn:
         conn.executemany(sql, vals)
     return len(vals)
@@ -97,11 +117,13 @@ def read_price_history(db: DividendDB, code: Optional[str] = None, adjust: str =
     with db._connect() as conn:
         if code:
             return pd.read_sql_query(
-                "SELECT code, trade_date, close_price FROM price_history_cache WHERE code = ? AND adjust = ? ORDER BY trade_date",
+                "SELECT code, trade_date, open_price, high_price, low_price, close_price, volume, amount "
+                "FROM price_history_cache WHERE code = ? AND adjust = ? ORDER BY trade_date",
                 conn, params=(str(code).zfill(6), adjust),
             )
         return pd.read_sql_query(
-            "SELECT code, trade_date, close_price FROM price_history_cache WHERE adjust = ? ORDER BY code, trade_date",
+            "SELECT code, trade_date, open_price, high_price, low_price, close_price, volume, amount "
+            "FROM price_history_cache WHERE adjust = ? ORDER BY code, trade_date",
             conn, params=(adjust,),
         )
 

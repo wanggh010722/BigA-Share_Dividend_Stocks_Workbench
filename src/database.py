@@ -59,6 +59,28 @@ SNAPSHOT_EXTRA_COLS: Dict[str, str] = {
     "rebound_52w_low_pct": "REAL",
 }
 
+ANNUAL_EXTRA_COLS: Dict[str, str] = {
+    "operating_costs": "REAL",
+    "operating_profit": "REAL",
+    "sales_fee": "REAL",
+    "manage_fee": "REAL",
+    "rd_fee": "REAL",
+    "interest_expense": "REAL",
+    "accounts_receivable": "REAL",
+    "current_assets": "REAL",
+    "invest_cf": "REAL",
+    "finance_cf": "REAL",
+    "div_interest_cash": "REAL",
+}
+
+PRICE_EXTRA_COLS: Dict[str, str] = {
+    "open_price": "REAL",
+    "high_price": "REAL",
+    "low_price": "REAL",
+    "volume": "REAL",
+    "amount": "REAL",
+}
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS watchlist (
     code TEXT PRIMARY KEY,
@@ -255,6 +277,16 @@ CREATE TABLE IF NOT EXISTS announcement_checks (
     summary_text TEXT,
     checked_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS stock_research_notes (
+    code TEXT PRIMARY KEY,
+    stance TEXT,
+    thesis TEXT,
+    falsification TEXT,
+    catalysts TEXT,
+    custom_target_yield REAL,
+    updated_at TEXT
+);
 """
 
 BASE_SNAPSHOT_COLS = [
@@ -287,6 +319,14 @@ class DividendDB:
             for col, col_type in SNAPSHOT_EXTRA_COLS.items():
                 if col not in existing:
                     conn.execute(f"ALTER TABLE market_snapshots ADD COLUMN {col} {col_type}")
+            ann_existing = {r[1] for r in conn.execute("PRAGMA table_info(financial_annual_cache)").fetchall()}
+            for col, col_type in ANNUAL_EXTRA_COLS.items():
+                if col not in ann_existing:
+                    conn.execute(f"ALTER TABLE financial_annual_cache ADD COLUMN {col} {col_type}")
+            px_existing = {r[1] for r in conn.execute("PRAGMA table_info(price_history_cache)").fetchall()}
+            for col, col_type in PRICE_EXTRA_COLS.items():
+                if col not in px_existing:
+                    conn.execute(f"ALTER TABLE price_history_cache ADD COLUMN {col} {col_type}")
 
     def set_meta(self, key: str, value: str) -> None:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -424,6 +464,39 @@ class DividendDB:
                 "SELECT * FROM market_snapshots WHERE code = ? ORDER BY snapshot_date DESC LIMIT ?",
                 conn, params=(str(code).zfill(6), int(limit)),
             )
+
+    def save_research_note(
+        self, code: str, stance: str = "", thesis: str = "", falsification: str = "",
+        catalysts: str = "", custom_target_yield: Optional[float] = None,
+    ) -> Dict[str, object]:
+        pure = str(code).zfill(6)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sql = """
+        INSERT INTO stock_research_notes (code, stance, thesis, falsification, catalysts, custom_target_yield, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(code) DO UPDATE SET
+            stance=excluded.stance, thesis=excluded.thesis, falsification=excluded.falsification,
+            catalysts=excluded.catalysts, custom_target_yield=excluded.custom_target_yield, updated_at=excluded.updated_at
+        """
+        with self._connect() as conn:
+            conn.execute(sql, (pure, stance.strip(), thesis.strip(), falsification.strip(), catalysts.strip(), custom_target_yield, now))
+        return self.read_research_note(pure)
+
+    def read_research_note(self, code: str) -> Dict[str, object]:
+        pure = str(code).zfill(6)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT code, stance, thesis, falsification, catalysts, custom_target_yield, updated_at "
+                "FROM stock_research_notes WHERE code = ?",
+                (pure,),
+            ).fetchone()
+        if not row:
+            return {"code": pure, "stance": "", "thesis": "", "falsification": "", "catalysts": "", "custom_target_yield": None, "updated_at": ""}
+        return {
+            "code": row[0], "stance": row[1] or "", "thesis": row[2] or "",
+            "falsification": row[3] or "", "catalysts": row[4] or "",
+            "custom_target_yield": row[5], "updated_at": row[6] or "",
+        }
 
     def table_row_counts(self) -> Dict[str, int]:
         tables = (

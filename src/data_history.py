@@ -184,7 +184,16 @@ def sync_price_history_batch(
             if df is None or df.empty:
                 return []
             return [
-                {"code": code, "trade_date": str(r["date"])[:10], "close_price": float(r["close"])}
+                {
+                    "code": code,
+                    "trade_date": str(r["date"])[:10],
+                    "open_price": float(r["open"]) if pd.notna(r.get("open")) else None,
+                    "high_price": float(r["high"]) if pd.notna(r.get("high")) else None,
+                    "low_price": float(r["low"]) if pd.notna(r.get("low")) else None,
+                    "close_price": float(r["close"]),
+                    "volume": float(r["volume"]) if pd.notna(r.get("volume")) else None,
+                    "amount": float(r["amount"]) if pd.notna(r.get("amount")) else None,
+                }
                 for _, r in df.iterrows()
                 if pd.notna(r.get("close")) and float(r["close"]) > 0
             ]
@@ -209,7 +218,16 @@ def sync_price_history_batch(
                         d = ms_to_cst_date(it.get("date_ms"))
                         cp = it.get("close_price")
                         if d is not None and cp is not None and float(cp) > 0:
-                            collected.append({"code": pure, "trade_date": d.strftime("%Y-%m-%d"), "close_price": float(cp)})
+                            collected.append({
+                                "code": pure,
+                                "trade_date": d.strftime("%Y-%m-%d"),
+                                "open_price": float(it["open_price"]) if it.get("open_price") is not None else None,
+                                "high_price": float(it["high_price"]) if it.get("high_price") is not None else None,
+                                "low_price": float(it["low_price"]) if it.get("low_price") is not None else None,
+                                "close_price": float(cp),
+                                "volume": float(it["volume"]) if it.get("volume") is not None else None,
+                                "amount": float(it["turnover"]) if it.get("turnover") is not None else None,
+                            })
                             got_codes.add(pure)
             except Exception as exc:
                 logger.warning("扶摇批量日 K 第 %d 批失败(%s)，改用新浪日 K 兜底", i // 10 + 1, str(exc)[:80])

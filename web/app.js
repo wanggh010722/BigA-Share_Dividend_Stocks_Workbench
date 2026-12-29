@@ -51,6 +51,7 @@
     bothIdx: false,
     dataOverview: null,
     outcomesData: null,
+    detailTab: "all",
     sortKey: "score",
     sortDir: "desc",
     pageNum: 1,
@@ -368,7 +369,10 @@
     state.page = "detail";
     render();
     const d = await ensureDetail(code);
-    if (state.page === "detail" && d) renderDetail(document.getElementById("workspace"), state, d, helpers);
+    if (state.page === "detail" && d) {
+      if (window.DividendDetailPro) window.DividendDetailPro.renderDetailPro(document.getElementById("workspace"), state, d, helpers);
+      else renderDetail(document.getElementById("workspace"), state, d, helpers);
+    }
   }
 
   async function triggerRefresh(mode) {
@@ -431,7 +435,8 @@
       if (!state.dataOverview) loadDataOverview();
     } else if (state.page === "detail") {
       const code = state.selectedCode || (state.watchlist[0] && state.watchlist[0].code);
-      renderDetail(root, state, state.detailCache[code] || null, helpers);
+      if (window.DividendDetailPro) window.DividendDetailPro.renderDetailPro(root, state, state.detailCache[code] || null, helpers);
+      else renderDetail(root, state, state.detailCache[code] || null, helpers);
       if (code && !state.detailCache[code]) openDetail(code);
     }
   }

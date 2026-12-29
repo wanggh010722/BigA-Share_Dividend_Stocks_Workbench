@@ -25,13 +25,16 @@ from src.config_loader import PROCESSED_DATA_DIR, load_screening_rules
 from src.data_history import compute_5y_valuation_percentiles
 from src.database import DividendDB
 from src.db_cache import read_financial_annual, read_price_history
+from src.deep_analysis import build_deep_analysis
 from src.diagnostics import build_data_overview
 from src.dividend_metrics import strip_code
 from src.fuyao_client import FuyaoClient, mask_key_status, save_local_api_key
 from src.history_diff import compute_snapshot_diff, read_stock_timeline
+from src.kline_service import build_kline_payload
 from src.notifier import dispatch_edge_alerts
 from src.pool_loader import load_unified_scored_pool
 from src.signal_outcomes import get_outcomes_summary
+from src.stock_report_exporter import export_stock_excel_bytes, export_stock_markdown
 
 WEB_DIR = PROJECT_ROOT / "web"
 _REFRESH_LOCK = threading.Lock()
@@ -126,7 +129,7 @@ def _load_bundle() -> Tuple[Dict[str, Any], pd.DataFrame, Dict[str, Any]]:
 
 def _load_stock_detail(code: str) -> Dict[str, Any]:
     pure = strip_code(code)
-    payload, _, _ = _load_bundle()
+    payload, scored_df, _ = _load_bundle()
     row = next((r for r in payload["watchlist"] if r["code"] == pure), None)
     if row is None:
         return {}
@@ -136,6 +139,7 @@ def _load_stock_detail(code: str) -> Dict[str, Any]:
     hist_div = db.read_dividend_history(pure)
     div_rows = _clean_obj(hist_div.to_dict(orient="records")) if not hist_div.empty else []
     px_none = read_price_history(db, pure, adjust="none")
+    px_fwd = read_price_history(db, pure, adjust="forward")
     series_rows: List[Dict[str, Any]] = []
     if not px_none.empty and not hist_div.empty:
         hd = hist_div.copy()
@@ -149,10 +153,15 @@ def _load_stock_detail(code: str) -> Dict[str, Any]:
             if sampled.iloc[-1]["trade_date"] != ser.iloc[-1]["trade_date"]:
                 sampled = pd.concat([sampled, ser.tail(1)], ignore_index=True)
             series_rows = _clean_obj(sampled.to_dict(orient="records"))
+    note = db.read_research_note(pure)
+    rf_yield = float(payload["meta"].get("rf_yield") or 1.5497)
+    deep = build_deep_analysis(row, scored_df, ann, hist_div, px_fwd, px_none, rf_yield=rf_yield, note=note)
     return {
         "stock": row, "annual": ann_rows, "dividends": div_rows, "price_series": series_rows,
         "timeline": read_stock_timeline(db, pure, limit=15),
         "announcements": read_cached_announcement_check(db, pure),
+        "note": note,
+        "deep": _clean_obj(deep),
     }
 
 
@@ -197,7 +206,9 @@ class DividendHandler(BaseHTTPRequestHandler):
         return {} if length <= 0 else json.loads(self.rfile.read(length).decode("utf-8"))
 
     def do_GET(self) -> None:
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
         if path == "/api/dashboard":
             payload, _, _ = _load_bundle()
             return self._send_json(payload)
@@ -212,6 +223,50 @@ class DividendHandler(BaseHTTPRequestHandler):
             db = DividendDB()
             db.init_schema()
             return self._send_json(_clean_obj(get_outcomes_summary(db)))
+        if path.startswith("/api/stock/") and path.endswith("/kline"):
+            code = strip_code(path[len("/api/stock/"):-len("/kline")].strip("/"))
+            payload, _, _ = _load_bundle()
+            row = next((r for r in payload["watchlist"] if r["code"] == code), None)
+            if row is None:
+                return self._send_json({"error": "未找到该标的"}, 404)
+            db = DividendDB()
+            note = db.read_research_note(code)
+            kdata = build_kline_payload(
+                db, code, row,
+                adjust=(qs.get("adjust") or ["forward"])[0],
+                freq=(qs.get("freq") or ["daily"])[0],
+                range_key=(qs.get("range") or ["1y"])[0],
+                custom_target_yield=note.get("custom_target_yield"),
+            )
+            return self._send_json(_clean_obj(kdata))
+        if path.startswith("/api/stock/") and path.endswith("/note"):
+            code = strip_code(path[len("/api/stock/"):-len("/note")].strip("/"))
+            db = DividendDB()
+            db.init_schema()
+            return self._send_json(db.read_research_note(code))
+        if path.startswith("/api/stock/") and path.endswith("/export"):
+            code = strip_code(path[len("/api/stock/"):-len("/export")].strip("/"))
+            fmt_type = (qs.get("format") or ["md"])[0].lower()
+            detail = _load_stock_detail(code)
+            if not detail:
+                return self._send_json({"error": "未找到该标的"}, 404)
+            sname = detail["stock"].get("name", code)
+            if fmt_type == "xlsx":
+                raw = export_stock_excel_bytes(detail)
+                fname = f"{code}_{sname}_红利深度研报.xlsx"
+                ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            else:
+                raw = export_stock_markdown(detail).encode("utf-8")
+                fname = f"{code}_{sname}_红利深度研报.md"
+                ctype = "text/markdown; charset=utf-8"
+            encoded = urllib.parse.quote(fname)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{encoded}")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if path.startswith("/api/stock/") and path.endswith("/announcements"):
             code = path[len("/api/stock/"):-len("/announcements")].strip("/")
             db = DividendDB()
@@ -249,6 +304,24 @@ class DividendHandler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send_json({"error": "无效 JSON"}, 400)
 
+        if path.startswith("/api/stock/") and path.endswith("/note"):
+            code = strip_code(path[len("/api/stock/"):-len("/note")].strip("/"))
+            cty = body.get("custom_target_yield")
+            try:
+                cty_val = float(cty) if (cty is not None and str(cty).strip() != "") else None
+            except (TypeError, ValueError):
+                return self._send_json({"ok": False, "error": "自定义目标股息率须为数字"}, 400)
+            db = DividendDB()
+            db.init_schema()
+            saved = db.save_research_note(
+                code,
+                stance=str(body.get("stance") or ""),
+                thesis=str(body.get("thesis") or ""),
+                falsification=str(body.get("falsification") or ""),
+                catalysts=str(body.get("catalysts") or ""),
+                custom_target_yield=cty_val,
+            )
+            return self._send_json({"ok": True, "note": saved})
         if path.startswith("/api/stock/") and path.endswith("/announcements"):
             code = path[len("/api/stock/"):-len("/announcements")].strip("/")
             db = DividendDB()
