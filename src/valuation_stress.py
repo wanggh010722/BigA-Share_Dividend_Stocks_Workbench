@@ -235,7 +235,8 @@ def build_peer_comparison(stock: Dict[str, Any], scored_df: pd.DataFrame) -> Dic
             "rank": rank_pos, "total": int(len(ser)), "higher_better": higher_better,
         })
 
-    top_df = peers_df.sort_values(by=["score", "dy_fy_pct"], ascending=[False, False], na_position="last").head(8)
+    sort_cols = [c for c in ("score", "dy_fy_pct") if c in peers_df.columns]
+    top_df = peers_df.sort_values(by=sort_cols, ascending=[False] * len(sort_cols), na_position="last").head(8) if sort_cols else peers_df.head(8)
     if code not in set(top_df["code"].astype(str)):
         cur_row = peers_df[peers_df["code"].astype(str) == code].head(1)
         top_df = pd.concat([top_df.head(7), cur_row], ignore_index=True)
